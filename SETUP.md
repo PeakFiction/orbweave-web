@@ -138,6 +138,8 @@ Netlify builds the push by itself. Check: **Deploys** shows a new deploy that re
 
 ## If something goes wrong
 
+- **"Netlify Blobs has generated an internal error (Failed to decode token: Token expired)"**: fixed in the update that builds the storage client for every request. If you still see it, the site is running an older deploy: check Deploys shows the newest push as Published.
+
 - **A message ends with "(reference abc123: SomeError: ...)"**: the server hit an unexpected problem and signed-in people see the technical reason. Send that whole line. The same reference is in the function log: Netlify, **Logs & metrics** (or **Observability**), **Functions**, `api`; search for the reference. This guide could not verify those menu names on your account.
 
 - **"Server problem" on the first screen**: `SESSION_SECRET` missing, shorter than 32 characters, or the redeploy did not happen.
