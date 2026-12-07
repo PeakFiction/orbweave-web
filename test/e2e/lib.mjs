@@ -1,0 +1,29 @@
+/* Browser tests. They need puppeteer-core and Google Chrome (not installed by default):
+     npm install --no-save puppeteer-core
+     CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run test:e2e
+   They start the local test server (in-memory data) and drive real browser windows for every role. */
+import { startDev } from '../dev-server.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+export const SHOTS = fs.mkdtempSync(path.join(os.tmpdir(), 'orbweave-e2e-'));   // screenshots; removed afterwards unless KEEP_SHOTS=1
+let puppeteer;
+try { puppeteer = (await import('puppeteer-core')).default; }
+catch (_) { console.error('puppeteer-core is not installed. Run: npm install --no-save puppeteer-core'); process.exit(2); }
+export { puppeteer };
+const CHROME = process.env.CHROME_PATH || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome');
+export const sleep = ms => new Promise(r => setTimeout(r, ms));
+export async function launch() {
+  const dev = await startDev();
+  const browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox', '--disable-gpu', '--window-size=1400,900'], defaultViewport: { width: 1400, height: 900 } });
+  return { dev, browser, base: 'http://127.0.0.1:' + dev.port, async close() { await browser.close(); await dev.close(); if (process.env.KEEP_SHOTS) console.log('screenshots:', SHOTS); else fs.rmSync(SHOTS, { recursive: true, force: true }); } };
+}
+export async function newPage(browser, base, errors) {
+  const ctx = await browser.createBrowserContext(); const page = await ctx.newPage();
+  await page.evaluateOnNewDocument(() => { const o = Storage.prototype.getItem; Storage.prototype.getItem = function (k) { if (String(k).startsWith('orb.tut.')) return '{"classic":true,"enterprise":true}'; return o.call(this, k); }; });
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  return page;
+}
+export const typeInto = async (page, sel, text) => { await page.click(sel, { clickCount: 3 }); await page.type(sel, text); };
+export async function ready(page, sel, t = 8000) { await page.waitForSelector(sel, { visible: true, timeout: t }); }
