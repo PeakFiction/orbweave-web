@@ -39,7 +39,7 @@ netlify.toml            publish directory, security headers
 ## Commands
 
 ```
-npm test              unit tests for the merge logic and the whole API (no network, in-memory store)
+npm test              unit tests: merge logic, change pictures, and the whole API (no network, in-memory store)
 npm run test:e2e      real-Chrome tests for every role (needs: npm install --no-save puppeteer-core, and Chrome)
 npm run local         the app on http://localhost:8888 with throw-away in-memory data (setup key printed)
 npm run dev           the Netlify CLI's local server (needs the Netlify CLI and a linked site)
@@ -56,4 +56,4 @@ npm run dev           the Netlify CLI's local server (needs the Netlify CLI and 
 - **The login page and the page's code are public.** Anyone with the address can load them. They cannot read any data without signing in.
 - **Deploy previews and branch deploys share the same data and secrets as production.** Turn them off (see `SETUP.md`).
 - Passwords cannot be recovered. An admin or owner resets them, and the person chooses a new one at next sign-in.
-- Real Netlify Blobs behaviour was not exercised from the build environment. The storage code is tested against an in-memory store with the same interface, and checked against the library's published types. First real sign-in and save on Netlify is the proof.
+- The storage code is tested against an in-memory store and, with `ORB_BLOBS=1 node test/server.test.mjs` (also honoured by the e2e tests), against the real `@netlify/blobs` client talking to its local test server. That local server does not lock between a condition check and a write, so the "two saves at once" test only runs on the memory store; Netlify's hosted service enforces the condition itself (per its documentation, not verified here).

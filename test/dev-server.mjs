@@ -10,8 +10,8 @@ import { createMemoryStore } from '../netlify/lib/store.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
-export function startDev({ port = 0, secret = 's'.repeat(40), setupKey = 'local-setup-key-123456' } = {}) {
-  const app = createApp({ store: createMemoryStore(), secret, setupKey });
+export function startDev({ port = 0, secret = 's'.repeat(40), setupKey = 'local-setup-key-123456', store = createMemoryStore() } = {}) {
+  const app = createApp({ store, secret, setupKey });
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/api/')) {

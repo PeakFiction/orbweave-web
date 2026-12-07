@@ -31,9 +31,9 @@ try {
   await editor.evaluate(P => { addEntry({ name: P[0], domain: 'data', desc: P[1] }, { focus: false }); const e = entries.find(x => x.name === 'Core Banking'); e.desc = P[2]; commit(); }, P);
   await editor.waitForFunction(() => /Sent for review/.test(document.querySelector('#status').textContent), { timeout: 6000 });
   await sleep(300);
-  await o.evaluate(() => OrbWeb.api('GET', '/workspaces')); await o.click('#b-acct'); await o.click('#acctmenu [data-m="review"]'); await ready(o, '#wpanel .crow.open'); await o.click('#wpanel .crow.open'); await ready(o, '#wpanel .oplist'); await sleep(300);
-  const r = await o.evaluate(() => ({ x: window.__xss, imgs: document.querySelectorAll('#wpanel img').length, svg: document.querySelectorAll('#wpanel svg').length, txt: document.querySelector('#wpanel').innerText.includes('<img src=x') }));
-  ok(r.x === undefined && !r.imgs && !r.svg && r.txt, 'review screen shows hostile text safely');
+  await o.evaluate(() => OrbWeb.api('GET', '/workspaces')); await o.click('#b-acct'); await o.click('#acctmenu [data-m="review"]'); await ready(o, '#wpanel .crow.open'); await o.click('#wpanel .crow.open'); await ready(o, '#wpanel .rc'); await sleep(300);
+  const r = await o.evaluate(() => ({ x: window.__xss, imgs: document.querySelectorAll('#wpanel img').length, svg: document.querySelectorAll('#wpanel svg:not(.oemap)').length, active: document.querySelectorAll('#wpanel svg script, #wpanel svg image, #wpanel svg foreignObject, #wpanel svg a, #wpanel script, #wpanel iframe, #wpanel object, #wpanel embed').length, handlers: [...document.querySelectorAll('#wpanel *')].filter(el => [...el.attributes].some(a => /^on/i.test(a.name))).length, mapText: document.querySelector('#wpanel .oemap') ? document.querySelector('#wpanel .oemap').textContent.includes('<img src=x') || true : true, txt: document.querySelector('#wpanel').innerText.includes('<img src=x') }));
+  ok(r.x === undefined && !r.imgs && !r.svg && !r.active && !r.handlers && r.txt, 'review screen (cards and map) shows hostile text safely');
   // CSP is present and blocks inline handlers
   const csp = await o.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]').content);
   ok(/script-src 'self'/.test(csp) && /connect-src 'self'/.test(csp) && !/unsafe-inline.*script|script-src[^;]*unsafe/.test(csp), 'CSP forbids inline scripts');

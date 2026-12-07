@@ -54,10 +54,10 @@ Check: the end of the output reads `changes: 16 passed` and `server: 26 passed`.
 ## 4. Push to GitHub
 
 ```
-cd /Users/muhammad.sakhran/Documents/orbweave-web && git init -b main && git add -A && git status --short
+cd /Users/muhammad.sakhran/Documents/orbweave-web && git init --object-format=sha1 -b main && git rev-parse --show-object-format && git add -A && git status --short
 ```
 
-Check: the list has no `node_modules` and no `.env`. Then:
+Check: the first line printed after init is `sha1` (GitHub only accepts repositories in that format; with `sha256` the push fails with "the receiving end does not support this repository's hash algorithm"). Also create the GitHub repository with its default SHA-1 format. The list has no `node_modules` and no `.env`. Then:
 
 ```
 cd /Users/muhammad.sakhran/Documents/orbweave-web && git commit -m "Orbweave web edition" && git remote add origin https://github.com/PeakFiction/orbweave-web.git && git push -u origin main
@@ -77,17 +77,17 @@ From now on every `git push` to `main` deploys by itself.
 
 ## 6. Set the two secrets, then redeploy
 
-Generate them (each command puts one value on the clipboard; paste it straight into Netlify, then run the next):
+Each command below makes a **new random value every time it runs**. Run each one once only. If you run one again, the value you pasted earlier is no longer the value you hold.
 
 ```
 openssl rand -hex 32 | tr -d '\n' | pbcopy
 ```
-Netlify: **Project configuration**, **Environment variables**, add a variable named `SESSION_SECRET`, paste, make sure its scope includes **Functions** (all scopes is fine), all deploy contexts. Save.
+Netlify: **Project configuration**, **Environment variables**, add a variable named `SESSION_SECRET`, paste, make sure its scope includes **Functions** (all scopes is fine), all deploy contexts. Save. You never type this value anywhere, so there is nothing to keep.
 
 ```
-openssl rand -hex 16 | tr -d '\n' | pbcopy
+openssl rand -hex 12
 ```
-Add a second variable named `SETUP_KEY` the same way. **Keep this value** (a password manager): you type it once in step 7. Then clear the clipboard:
+This prints the `SETUP_KEY` in the terminal. Select and copy it, **save it in a password manager first**, then add a second variable named `SETUP_KEY` in Netlify and paste it. You type it once in step 7. Then clear the clipboard:
 
 ```
 printf '' | pbcopy
@@ -128,9 +128,17 @@ You receive a new zip. Replace the files, keep `.git`, commit, push:
 )
 ```
 
-Then `git add -A && git commit -m "Update" && git push` from that folder.
+Then, from that folder:
+
+```
+cd /Users/muhammad.sakhran/Documents/orbweave-web && git add -A && git commit -m "Update" && git push
+```
+
+Netlify builds the push by itself. Check: **Deploys** shows a new deploy that reaches Published, and then reloading the site (Cmd+Shift+R) shows the new version. Data (users, workspaces) is kept: it lives in Netlify Blobs, not in the files.
 
 ## If something goes wrong
+
+- **A message ends with "(reference abc123: SomeError: ...)"**: the server hit an unexpected problem and signed-in people see the technical reason. Send that whole line. The same reference is in the function log: Netlify, **Logs & metrics** (or **Observability**), **Functions**, `api`; search for the reference. This guide could not verify those menu names on your account.
 
 - **"Server problem" on the first screen**: `SESSION_SECRET` missing, shorter than 32 characters, or the redeploy did not happen.
 - **"Set the SETUP_KEY environment variable"**: same for `SETUP_KEY` (16 characters or more).

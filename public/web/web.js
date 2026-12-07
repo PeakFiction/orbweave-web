@@ -109,74 +109,79 @@
   const errBox = m => `<div class="werr">${esc(m)}</div>`;
   const wsPath = sub => '/workspaces/' + encodeURIComponent(store.file) + (sub || '');
 
-  /* --- review changes --- */
-  const KIND = { entry: 'entry', type: 'category', relation: 'connection type', view: 'view', choices: 'choice lists', settings: 'Enterprise settings' };
-  const FIELD = { name: 'Name', full: 'Full name', type: 'Category', domain: 'Domain', desc: 'Description', summary: 'Summary', aliases: 'Also called', tags: 'Tags', status: 'Status', conf: 'Confidence', importance: 'Importance', classification: 'Privacy', where: 'Where', contact: 'Contact', source: 'Source', reviewed: 'Last reviewed', urls: 'Links (web)', links: 'Connections', star: 'Starred', color: 'Colour', shape: 'Shape', ea: 'ArchiMate settings', layer: 'Layer', owner: 'Owner', state: 'TOGAF state', phase: 'ADM phase' };
-  const nameOfType = id => { try { const t = types.find(x => x.id === id); return t ? t.name : id; } catch (_) { return id; } };
-  function fmtVal(f, v) {
-    if (v === undefined || v === null || v === '') return '<i>empty</i>';
-    if (f === 'type') return esc(nameOfType(v));
-    if (typeof v === 'string') return esc(v.length > 160 ? v.slice(0, 160) + '…' : v);
-    if (Array.isArray(v)) { if (!v.length) return '<i>none</i>'; return esc(v.map(x => typeof x === 'object' ? (x.url || x.name || JSON.stringify(x).slice(0, 50)) : String(x)).join(', ').slice(0, 200)); }
-    if (typeof v === 'boolean') return v ? 'yes' : 'no';
-    return esc(JSON.stringify(v).slice(0, 200));
-  }
-  function linkNames(l) { const n = x => { try { const e = byId.get(x.to); return e ? e.name : x.to; } catch (_) { return x.to; } }; return (l || []).map(n); }
-  function fieldDiff(op, f) {
-    const b = op.before ? op.before[f] : undefined, a = op.after ? op.after[f] : undefined;
-    if (f === 'links') {
-      const bb = (b || []).map(x => x.to), aa = (a || []).map(x => x.to), add = aa.filter(x => !bb.includes(x)), del = bb.filter(x => !aa.includes(x));
-      const nm = id => { try { const e = byId.get(id); return e ? e.name : id; } catch (_) { return id; } };
-      const parts = []; if (add.length) parts.push('added to ' + add.map(nm).map(esc).join(', ')); if (del.length) parts.push('removed from ' + del.map(nm).map(esc).join(', '));
-      if (!parts.length) parts.push('connection details changed');
-      return `<div class="fd"><span class="fn">Connections</span><span>${parts.join('; ')}</span></div>`;
-    }
-    return `<div class="fd"><span class="fn">${esc(FIELD[f] || f)}</span><span class="fb">${fmtVal(f, b)}</span><span class="fa">${fmtVal(f, a)}</span></div>`;
-  }
-  function opHTML(op, state) {
-    const kind = KIND[op.k] || op.k, nm = esc(op.name || op.id);
-    const verb = op.op === 'add' ? 'Add' : op.op === 'delete' ? 'Delete' : op.op === 'set' ? 'Change' : 'Edit';
-    const cls = op.op === 'add' ? 'add' : op.op === 'delete' ? 'del' : 'edit';
-    let detail = '';
-    if (op.op === 'edit' || op.op === 'set') detail = (op.fields || []).slice(0, 14).map(f => fieldDiff(op, f)).join('') + ((op.fields || []).length > 14 ? `<div class="muted">and ${(op.fields.length - 14)} more fields</div>` : '');
-    else if (op.op === 'add' && op.k === 'entry' && op.after) detail = `<div class="muted">${esc(nameOfType(op.after.type) || '')}${op.after.domain ? ' · ' + esc(op.after.domain) : ''}${op.after.summary ? ' · ' + esc(String(op.after.summary).slice(0, 140)) : ''}</div>`;
-    const dis = state.conflict ? 'disabled' : '';
-    return `<label class="op ${cls} ${state.conflict ? 'conf' : ''}"><input type="checkbox" data-op="${op.i}" ${state.checked ? 'checked' : ''} ${dis}>
-      <span class="ob"><span class="ov ${cls}">${verb}</span> <span class="ok">${esc(kind)}</span> <b>${nm}</b>${state.already ? ' <span class="tagw">already in the workspace</span>' : ''}${state.conflict ? `<span class="conflict">Cannot apply: ${esc(state.conflict)}</span>` : ''}${detail ? `<div class="od">${detail}</div>` : ''}</span></label>`;
-  }
+  /* --- review changes: a plain-language card per change, and a picture of the map before / after --- */
+  const D = window.OrbDiff;
+  const CHIPS = [['added', 'add', 'new entr', 'y', 'ies'], ['edited', 'edit', 'changed entr', 'y', 'ies'], ['deleted', 'del', 'removed entr', 'y', 'ies'],
+    ['connAdded', 'add', 'new connection', '', 's'], ['connRemoved', 'del', 'removed connection', '', 's'], ['connReversed', 'edit', 'reversed connection', '', 's'], ['connChanged', 'edit', 'changed connection', '', 's'], ['other', 'edit', 'other change', '', 's']];
+  const chips = st => st ? CHIPS.filter(c => st[c[0]]).map(c => `<span class="chip ${c[1]}">${st[c[0]]} ${c[2]}${st[c[0]] === 1 ? c[3] : c[4]}</span>`).join('') : '';
   async function openReview(preId) {
     if (!store.file) { toast('Open a workspace first.', { warn: true }); return; }
     openPanel('Review changes', { wide: true }); await reviewList(preId);
   }
   async function reviewList(preId) {
     if (preId) return reviewDetail(preId);
+    if (panelEl) panelEl.classList.remove('xl');
     const r = await W.api('GET', wsPath('/changes'));
     if (!r.ok) return setBody(errBox(r.body.error || 'Could not load the changes.'));
     const open = r.body.open, done = r.body.decided;
-    const row = (c, isOpen) => `<div class="crow ${isOpen ? 'open' : ''}" ${isOpen && isAdmin() ? `data-w="detail" data-id="${esc(c.id)}"` : ''}><div class="cm"><b>${esc(c.authorName || c.author)}</b> <span class="muted">@${esc(c.author)}</span></div><div class="cs">${esc(c.summary)}</div><div class="cd muted">${isOpen ? 'Sent ' + esc(ago(c.updatedAt)) : esc(c.status) + (c.decidedBy ? ' by @' + esc(c.decidedBy) : '') + ' · ' + esc(ago(c.decidedAt || c.updatedAt))}${c.comment ? ' · “' + esc(c.comment) + '”' : ''}</div>${isOpen && isAdmin() ? '<div class="cg">Review ›</div>' : ''}</div>`;
-    setBody(`<div class="wsc"><h4>Waiting for a decision</h4>${open.length ? open.map(c => row(c, true)).join('') : '<p class="muted">Nothing is waiting.</p>'}
-      <h4>Recently decided</h4>${done.length ? done.map(c => row(c, false)).join('') : '<p class="muted">Nothing yet.</p>'}</div>`);
+    const orow = c => `<div class="crow open" data-w="detail" data-id="${esc(c.id)}" tabindex="0"><div class="cm"><b>${esc(c.authorName || c.author)}</b> <span class="muted">@${esc(c.author)} · sent ${esc(ago(c.updatedAt))}</span></div>
+      <div class="cs">${esc(D.headline(c.stats || {}, isAdmin() ? (c.authorName || c.author) : 'You'))}</div><div class="chips">${chips(c.stats)}</div><div class="cg">${isAdmin() ? 'Review' : 'See'} ›</div></div>`;
+    const drow = c => `<div class="crow"><div class="cm"><b>${esc(c.authorName || c.author)}</b> <span class="muted">@${esc(c.author)}</span></div><div class="cs">${esc(c.summary)}</div><div class="cd muted">${esc(c.status)}${c.decidedBy ? ' by @' + esc(c.decidedBy) : ''}${c.decidedAt ? ' · ' + esc(ago(c.decidedAt)) : ''}${c.comment ? ' · “' + esc(c.comment) + '”' : ''}</div></div>`;
+    setBody(`<div class="wsc"><h4>${isAdmin() ? 'Waiting for a decision' : 'Waiting for review'}</h4>${open.length ? open.map(orow).join('') : '<p class="muted">Nothing is waiting.</p>'}
+      <h4>Recently decided</h4>${done.length ? done.map(drow).join('') : '<p class="muted">Nothing yet.</p>'}</div>`);
   }
   let review = null;
   async function reviewDetail(id) {
     setBody('<p class="muted" style="padding:20px">Loading…</p>');
     const r = await W.api('GET', wsPath('/changes/' + encodeURIComponent(id)));
     if (!r.ok) return setBody(errBox(r.body.error || 'Could not load this change.') + '<div class="wsc"><button class="btn" data-w="back">Back</button></div>');
-    const c = r.body.change, pv = r.body.preview || { conflicts: [], already: [] };
+    const c = r.body.change, pv = r.body.preview || { conflicts: [], already: [] }, view = r.body.view || { nodes: [], edges: [], rels: {}, types: {} };
     const confl = new Map(pv.conflicts.map(x => [x.i, x.reason])), already = new Set(pv.already);
-    review = { id, c, confl };
-    setTitle('Review: ' + (c.authorName || c.author));
-    const ops = c.ops;
-    const groups = [['Entries', o => o.k === 'entry'], ['Categories, connection types, views and settings', o => o.k !== 'entry']];
-    const body = groups.map(([t, f]) => { const l = ops.filter(f); return l.length ? `<h4>${esc(t)}</h4>${l.map(o => opHTML(o, { conflict: confl.get(o.i), already: already.has(o.i), checked: !confl.has(o.i) })).join('')}` : ''; }).join('');
-    setBody(`<div class="wsc"><div class="rhead"><div><b>${esc(c.authorName || c.author)}</b> <span class="muted">@${esc(c.author)} · started from version ${c.baseRev} · sent ${esc(ago(c.updatedAt))}</span></div><div class="muted">${esc(c.summary)}</div></div>
-      ${pv.conflicts.length ? `<div class="wwarn">${pv.conflicts.length} change${pv.conflicts.length === 1 ? '' : 's'} cannot be applied because the workspace changed since. Those are unticked. You can still approve the rest.</div>` : ''}
-      <div class="oplist">${body}</div>
-      <div class="rfoot"><button class="btn" data-w="back">Back</button><span class="grow"></span><button class="btn" data-w="reject">Reject…</button><button class="btn primary" data-w="approve">Approve ticked changes</button></div></div>`);
+    for (const [i, g] of D.groups(view)) if (!confl.has(i)) { const bad = g.find(x => confl.has(x)); if (bad !== undefined) confl.set(i, 'it belongs together with another change that cannot be applied (' + confl.get(bad) + ')'); }
+    review = { id, c, view, confl, already, selected: new Set(c.ops.map(o => o.i).filter(i => !confl.has(i))), grp: D.groups(view), mode: 'changes', focus: '', readonly: !isAdmin() };
+    setTitle((review.readonly ? 'Your changes' : 'Review: ' + (c.authorName || c.author))); panelEl.classList.add('xl');
+    renderReview(pv);
+  }
+  const rvActive = i => review.selected.has(i) && !review.confl.has(i);
+  function renderReview(pv) {
+    const R = review, c = R.c, st = c.stats || {}, nconf = R.confl.size, hasMap = R.view.nodes && R.view.nodes.length > 0;
+    const cardHTML = D.cards(c.ops, R.view, { conflicts: R.confl, already: R.already, selected: R.selected, readonly: R.readonly });
+    const ents = cardHTML.filter(x => x.entry), others = cardHTML.filter(x => !x.entry);
+    setBody(`<div class="wsc rvw"><div class="rhead2"><div class="rsent">${esc(D.headline(st, R.readonly ? 'You' : (c.authorName || c.author)))}</div>
+        <div class="muted sm">${R.readonly ? 'Waiting for an admin to decide. Nothing changes for anyone else until then.' : `@${esc(c.author)} · started from version ${c.baseRev} · sent ${esc(ago(c.updatedAt))}`}</div><div class="chips">${chips(st)}</div></div>
+      ${nconf ? `<div class="wwarn">${nconf} change${nconf === 1 ? '' : 's'} cannot be applied because the workspace changed since. ${R.readonly ? 'An admin can still approve the rest.' : 'Those are unticked. You can still approve the rest.'}</div>` : ''}
+      <div class="rcols ${hasMap ? '' : 'nomap'}">
+        ${hasMap ? `<div class="rmap"><div class="rtabs" role="tablist"><button data-w="mapmode" data-mode="changes" class="on">Changes</button><button data-w="mapmode" data-mode="before">Before</button><button data-w="mapmode" data-mode="after">After</button></div>
+          <div class="rlegend"><span class="chip add">new</span><span class="chip edit">changed</span><span class="chip del">removed</span><span class="chip ctx">unchanged</span></div>
+          <div class="rsvg" id="rsvg"></div>
+          <div class="muted sm" id="rcap"></div></div>` : ''}
+        <div class="rlist">${R.readonly ? '' : `<div class="rtools"><button class="lnk" data-w="selall">Select all</button> · <button class="lnk" data-w="selnone">Select none</button></div>`}
+          ${ents.length ? `<h4>Entries and connections</h4>${ents.map(x => x.html).join('')}` : ''}${others.length ? `<h4>Categories, connection types, views and settings</h4>${others.map(x => x.html).join('')}` : ''}</div></div>
+      <div class="rfoot"><button class="btn" data-w="back">Back</button><span class="grow"></span>${R.readonly ? '' : '<button class="btn" data-w="reject">Reject…</button><button class="btn primary" data-w="approve" id="rapprove">Approve</button>'}</div></div>`);
+    refreshReview();
+  }
+  const CAPTION = { changes: 'What the change does to the map. Green is new, amber is changed, red is removed. Unticked changes are grey.', before: 'The map as it is now.', after: 'The map if the ticked changes are approved.' };
+  function refreshReview() {
+    const R = review; if (!R) return;
+    const holder = $('#rsvg', panelEl); if (holder) holder.innerHTML = D.mapSVG(R.view, { mode: R.mode, active: rvActive, focus: R.focus });
+    const cap = $('#rcap', panelEl); if (cap) cap.textContent = CAPTION[R.mode] + (R.view.truncated ? ' Only part of a large change is drawn here; every change is in the list.' : '');
+    $$('.rtabs button', panelEl).forEach(b => b.classList.toggle('on', b.dataset.mode === R.mode));
+    $$('input[data-op]', panelEl).forEach(x => { x.checked = rvActive(+x.dataset.op); });
+    $$('.rc', panelEl).forEach(x => { x.classList.toggle('off', !R.readonly && !rvActive(+x.dataset.card)); x.classList.toggle('hl', !!R.focus && x.dataset.node === R.focus); });
+    const b = $('#rapprove', panelEl); if (b) { const n = [...R.selected].filter(i => !R.confl.has(i)).length, t = R.c.ops.length; b.textContent = n === t ? `Approve all ${t}` : `Approve ${n} of ${t}`; b.disabled = !n; }
+  }
+  function reviewToggle(i, on) {
+    const R = review; const g = R.grp.get(i) || [i];
+    for (const x of g) { if (R.confl.has(x)) continue; if (on) R.selected.add(x); else R.selected.delete(x); }
+    refreshReview();
+  }
+  function reviewFocus(nodeId) {
+    const R = review; R.focus = R.focus === nodeId ? '' : nodeId; refreshReview();
+    if (R.focus) { const card = $(`.rc[data-node="${CSS.escape(R.focus)}"]`, panelEl); if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
   }
   async function doApprove() {
     if (!review) return;
-    const sel = $$('input[data-op]', panelEl).filter(x => x.checked && !x.disabled).map(x => +x.dataset.op);
+    const sel = [...review.selected].filter(i => !review.confl.has(i)).sort((x, y) => x - y);
     if (!sel.length) { toast('Tick at least one change to approve.', { warn: true }); return; }
     const btn = $('[data-w="approve"]', panelEl); btn.disabled = true;
     await flushNowAsync();
@@ -280,7 +285,8 @@
     bar.addEventListener('click', ev => { const a = ev.target.closest('[data-b]'); if (!a) return; if (a.dataset.b === 'review') openReview(); else if (a.dataset.b === 'mine') openMine(); });
     $('#wpanel') || panelShell();
     panelEl.addEventListener('click', panelClick);
-    panelEl.addEventListener('change', ev => { const s = ev.target.closest('select[data-w="role"]'); if (s) patchUser(s.dataset.u, { role: s.value }, 'Role changed.'); if (ev.target.id === 'nu-r') { const h = $('#nu-help'); if (h) h.textContent = ROLE_HELP[ev.target.value] || ''; } });
+    panelEl.addEventListener('keydown', ev => { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('.oemap [data-node]') && review) { ev.preventDefault(); reviewFocus(ev.target.dataset.node); } });
+    panelEl.addEventListener('change', ev => { const cb = ev.target.closest('input[data-op]'); if (cb && review) { reviewToggle(+cb.dataset.op, cb.checked); return; } const s = ev.target.closest('select[data-w="role"]'); if (s) patchUser(s.dataset.u, { role: s.value }, 'Role changed.'); if (ev.target.id === 'nu-r') { const h = $('#nu-help'); if (h) h.textContent = ROLE_HELP[ev.target.value] || ''; } });
     updateAll();
   }
   function openMenu() {
@@ -340,9 +346,14 @@
   W.on('notice', n => toast(n.text, { warn: !!n.warn, ms: 9000 }));
 
   function panelClick(ev) {
+    const nd = ev.target.closest('.oemap [data-node]'); if (nd && review) { reviewFocus(nd.dataset.node); return; }
+    const cardEl = ev.target.closest('.rc[data-node]'); if (cardEl && review && !ev.target.closest('label,input,a,button')) { reviewFocus(cardEl.dataset.node); return; }
     const a = ev.target.closest('[data-w]'); if (!a) return; const k = a.dataset.w;
     if (k === 'close') return closePanel();
     if (k === 'detail') return reviewDetail(a.dataset.id);
+    if (k === 'mapmode') { if (review) { review.mode = a.dataset.mode; refreshReview(); } return; }
+    if (k === 'selall') { if (review) { review.c.ops.forEach(o => { if (!review.confl.has(o.i)) review.selected.add(o.i); }); refreshReview(); } return; }
+    if (k === 'selnone') { if (review) { review.selected.clear(); refreshReview(); } return; }
     if (k === 'back') { setTitle(panelState.title || 'Review changes'); review = null; return reviewList(); }
     if (k === 'approve') return doApprove();
     if (k === 'reject') return doReject();

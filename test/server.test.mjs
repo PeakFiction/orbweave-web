@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import { createApp } from '../netlify/lib/app.mjs';
-import { createMemoryStore } from '../netlify/lib/store.mjs';
+import { createMemoryStore, createBlobStore } from '../netlify/lib/store.mjs';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const SECRET = 'x'.repeat(40), SETUP = 'setup-key-0123456789';
 let clock = Date.UTC(2026, 11, 7, 3, 0, 0);
-const store = createMemoryStore();
+/* ORB_BLOBS=1 runs everything against the real @netlify/blobs client talking to its local server, to exercise the production store adapter */
+let blobsServer, blobsDir;
+let store = createMemoryStore();
+if (process.env.ORB_BLOBS) {
+  const { BlobsServer } = await import('@netlify/blobs/server');
+  blobsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-blobs-'));
+  blobsServer = new BlobsServer({ directory: blobsDir, token: 'tok' });
+  const { port } = await blobsServer.start();
+  store = await createBlobStore('orbweave', { siteID: 'site', token: 'tok', edgeURL: 'http://localhost:' + port, uncachedEdgeURL: 'http://localhost:' + port });
+}
 const app = createApp({ store, now: () => clock, secret: SECRET, setupKey: SETUP });
 const tick = ms => { clock += ms; };
 
@@ -158,6 +170,8 @@ await t('admin direct save: stale base reports a conflict, force overwrites, ide
   rev = (await admin.get(`/api/workspaces/${wsId}/meta`)).body.rev;
 });
 await t('concurrent direct saves: exactly one wins per base revision', async () => {
+  if (blobsServer) return;   // the local Blobs emulator checks conditions without locking, so this race is only meaningful on the memory store
+
   const g = (await owner.get(`/api/workspaces/${wsId}`)).body, a = clone(g.model), b = clone(g.model); a.entries[0].name = 'A'; b.entries[0].name = 'B';
   const [ra, rb] = await Promise.all([admin.put(`/api/workspaces/${wsId}`, { model: a, baseRev: g.rev }), owner.put(`/api/workspaces/${wsId}`, { model: b, baseRev: g.rev })]);
   assert.equal([ra, rb].filter(r => r.body.conflict).length, 1); assert.equal([ra, rb].filter(r => r.body.ok).length, 1);
@@ -233,4 +247,19 @@ await t('audit log records actions, never passwords or hashes', async () => {
   assert.ok(!/scrypt|temporary-pass|final-password/.test(txt));
 });
 await t('responses are never cached', async () => assert.equal((await owner.get('/api/workspaces')).headers.get('cache-control'), 'no-store'));
+await t('an unexpected failure answers 500 with a reference, and detail only to signed-in people; the meta poll survives a broken side read', async () => {
+  const ed = new Client('9.9.9.9'); assert.equal((await owner.post('/api/users', { username: 'lastedit', role: 'editor', password: 'temporary-pass-7' })).status, 200);
+  assert.equal((await ed.post('/api/login', { username: 'lastedit', password: 'temporary-pass-7' })).status, 200);
+  assert.equal((await ed.post('/api/password', { current: 'temporary-pass-7', next: 'my own long password' })).status, 200);
+  const orig = store.get.bind(store), logErr = console.error; console.error = () => {};
+  store.get = async k => { if (String(k).startsWith('chgmeta/')) throw new Error('boom ' + k); return orig(k); };
+  try {
+    const m = await ed.get(`/api/workspaces/${wsId}/meta`); assert.equal(m.status, 200); assert.equal(m.body.mine.state, 'none');   // chgmeta read fails inside myState -> soft fallback
+    store.get = async k => { if (String(k).startsWith('ws/')) throw new TypeError('kaput'); return orig(k); };
+    const r = await ed.get(`/api/workspaces/${wsId}/meta`); assert.equal(r.status, 500); assert.ok(r.body.ref); assert.match(r.body.detail, /TypeError: kaput/);
+    const anonR = await anon.get(`/api/workspaces/${wsId}/meta`); assert.equal(anonR.status, 401); assert.equal(anonR.body.detail, undefined);
+  } finally { store.get = orig; console.error = logErr; }
+  assert.equal((await ed.get(`/api/workspaces/${wsId}/meta`)).status, 200);
+});
+if (blobsServer) { await blobsServer.stop(); fs.rmSync(blobsDir, { recursive: true, force: true }); }
 console.log(`server: ${n} passed`);

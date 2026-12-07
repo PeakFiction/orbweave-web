@@ -20,8 +20,8 @@ try {
   await admin.evaluate(() => { const e = entries.find(x => x.name === 'Core Banking'); e.desc = 'admin wins'; commit(); });
   await admin.waitForFunction(() => /^Saved/.test(document.querySelector('#status').textContent), { timeout: 6000 });
   await sleep(500);
-  await admin.click('#b-acct'); await admin.click('#acctmenu [data-m="review"]'); await ready(admin, '#wpanel .crow.open'); await admin.click('#wpanel .crow.open'); await ready(admin, '#wpanel .oplist');
-  ok(await admin.$$eval('#wpanel .op.conf', l => l.length === 1), 'conflicting operation is flagged and disabled');
+  await admin.click('#b-acct'); await admin.click('#acctmenu [data-m="review"]'); await ready(admin, '#wpanel .crow.open'); await admin.click('#wpanel .crow.open'); await ready(admin, '#wpanel .rc');
+  ok(await admin.$$eval('#wpanel .rc.conf', l => l.length === 1), 'conflicting operation is flagged and disabled');
   await admin.screenshot({ path: SHOTS + '/e2e-conflict.png' });
   await admin.click('[data-w="reject"]'); await ready(admin, '#dlg #d-c'); await admin.type('#dlg #d-c', 'Not now, wrong system'); await admin.click('#dlg [data-b="ok"]');
   await editor.waitForFunction(() => /Rejected/.test(document.querySelector('#rolebar').textContent), { timeout: 12000 });

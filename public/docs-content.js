@@ -313,10 +313,11 @@ const DOCS=[
 <li>If someone else changes the workspace meanwhile, your changes are carried onto the newest version. Anything that touches the same thing someone else changed is dropped, and you are told.</li>
 <li>If an admin rejects your changes, you see the reason. Editing again sends a new request.</li>
 <li>Until a change is approved, nobody else sees it, and an admin may approve only part of it.</li>
+<li>While a request is waiting, <b>Details</b> in the bar (or <b>Account → My changes…</b>) shows it in plain words and as a small map, exactly as the admin will see it.</li>
 </ul>
 <h3>If you are an admin</h3>
 <ul>
-<li>A bar tells you when changes are waiting; <b>Account → Review changes</b> opens the list. Each change request shows exactly what was added, edited or deleted, with old and new values. Tick the parts to accept and choose <b>Approve</b>, or <b>Reject…</b> with a reason.</li>
+<li>A bar tells you when changes are waiting; <b>Account → Review changes</b> opens the list. Opening a request shows a one-sentence summary, a card for every change in plain words (old value crossed out, new value in green), and a small map of the entries it touches. The map has three views: <b>Changes</b> (green is new, amber is changed, red is removed), <b>Before</b> and <b>After</b> (what the map will look like if the ticked changes are approved). Click an entry on the map to find its card, or a card to find the entry. Untick cards to leave them out; the map greys them. Then choose <b>Approve</b>, or <b>Reject…</b> with a reason. The two halves of a reversed connection always travel together.</li>
 <li>Parts that no longer fit the workspace (someone changed the same field, or deleted the entry) are shown and left unticked; the rest can still be approved.</li>
 <li><b>Account → Users…</b> creates accounts (a random temporary password is shown once), changes roles, resets passwords and disables accounts. You can only manage users below your own role.</li>
 <li><b>Account → Activity…</b> lists sign-ins, saves, approvals and account changes.</li>

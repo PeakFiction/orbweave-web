@@ -14,9 +14,16 @@ export { puppeteer };
 const CHROME = process.env.CHROME_PATH || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome');
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 export async function launch() {
-  const dev = await startDev();
+  let store, blobs, blobsDir;
+  if (process.env.ORB_BLOBS) {   // real @netlify/blobs client against its local server, to exercise the production storage path
+    const { BlobsServer } = await import('@netlify/blobs/server'); const { createBlobStore } = await import('../../netlify/lib/store.mjs');
+    blobsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-blobs-')); blobs = new BlobsServer({ directory: blobsDir, token: 'tok' });
+    const { port } = await blobs.start(); const u = 'http://localhost:' + port;
+    store = await createBlobStore('orbweave', { siteID: 'site', token: 'tok', edgeURL: u, uncachedEdgeURL: u });
+  }
+  const dev = await startDev(store ? { store } : {});
   const browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox', '--disable-gpu', '--window-size=1400,900'], defaultViewport: { width: 1400, height: 900 } });
-  return { dev, browser, base: 'http://127.0.0.1:' + dev.port, async close() { await browser.close(); await dev.close(); if (process.env.KEEP_SHOTS) console.log('screenshots:', SHOTS); else fs.rmSync(SHOTS, { recursive: true, force: true }); } };
+  return { dev, browser, base: 'http://127.0.0.1:' + dev.port, async close() { await browser.close(); await dev.close(); if (blobs) { await blobs.stop(); fs.rmSync(blobsDir, { recursive: true, force: true }); } if (process.env.KEEP_SHOTS) console.log('screenshots:', SHOTS); else fs.rmSync(SHOTS, { recursive: true, force: true }); } };
 }
 export async function newPage(browser, base, errors) {
   const ctx = await browser.createBrowserContext(); const page = await ctx.newPage();

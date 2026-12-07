@@ -26,32 +26,13 @@ body.locked #hud,body.locked #dock,body.locked #seg{visibility:hidden}
 #wpanel .wwarn{margin:12px 0;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,184,107,.4);background:rgba(255,184,107,.08);color:#ffd9ae;font-size:13.5px}
 #wpanel .sm{font-size:12.5px}
 #wpanel .grow{flex:1}
-#wpanel .crow{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:11px 12px;border-radius:12px;border:1px solid var(--line);margin-bottom:8px}
+#wpanel .crow{display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);margin-bottom:8px}
 #wpanel .crow.open{cursor:pointer;background:rgba(122,162,255,.06)}
 #wpanel .crow.open:hover{background:rgba(122,162,255,.13)}
 #wpanel .crow .cs{grid-column:1;color:var(--ink2);font-size:13.5px}
 #wpanel .crow .cd{grid-column:1;font-size:12px}
 #wpanel .crow .cg{grid-column:2;grid-row:1 / span 3;align-self:center;color:var(--accent);font-weight:600}
 #wpanel .rhead{padding:10px 0 4px;line-height:1.6}
-#wpanel .oplist{margin-top:6px}
-#wpanel .op{display:flex;gap:12px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);margin-bottom:7px;cursor:pointer}
-#wpanel .op:hover{background:rgba(255,255,255,.04)}
-#wpanel .op.conf{opacity:.62;cursor:default}
-#wpanel .op input{margin-top:4px;flex:none}
-#wpanel .op .ob{flex:1;min-width:0}
-#wpanel .ov{display:inline-block;padding:0 8px;border-radius:7px;font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
-#wpanel .ov.add{background:rgba(94,235,155,.16);color:#7ef0ad}
-#wpanel .ov.del{background:rgba(255,107,107,.16);color:#ff9a9a}
-#wpanel .ov.edit{background:rgba(122,162,255,.18);color:#a9c1ff}
-#wpanel .ok{color:var(--ink3);font-size:12.5px}
-#wpanel .od{margin-top:7px}
-#wpanel .fd{display:grid;grid-template-columns:110px 1fr 1fr;gap:4px 12px;font-size:13px;padding:3px 0;border-top:1px dashed var(--line)}
-#wpanel .fd .fn{color:var(--ink3)}
-#wpanel .fd .fb{color:#ff9a9a;text-decoration:line-through;text-decoration-color:rgba(255,154,154,.5);overflow-wrap:anywhere}
-#wpanel .fd .fa{color:#7ef0ad;overflow-wrap:anywhere}
-#wpanel .fd:has(> span:nth-child(2):last-child){grid-template-columns:110px 1fr}
-#wpanel .conflict{display:block;margin-top:5px;color:#ffb86b;font-size:12.5px}
-#wpanel .tagw{display:inline-block;padding:0 7px;border-radius:7px;background:rgba(255,184,107,.15);color:#ffd9ae;font-size:11.5px}
 #wpanel .rfoot{display:flex;gap:10px;align-items:center;margin-top:16px;position:sticky;bottom:0;padding:12px 0 2px;background:linear-gradient(to top,rgba(14,19,38,.96) 70%,transparent)}
 #wpanel .wt{width:100%;border-collapse:collapse;font-size:13.5px}
 #wpanel .wt th{text-align:left;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);padding:6px 8px;font-weight:600}
@@ -87,3 +68,66 @@ body.nofile #rolebar{display:none}
 
 /* view-only: hide the controls that start an edit (the server refuses writes regardless) */
 body.role-viewer [data-act="imgpick"],body.role-viewer [data-act="imgdel"],body.role-editor [data-act="imgpick"],body.role-editor [data-act="imgdel"],body.role-admin [data-act="imgpick"],body.role-admin [data-act="imgdel"],body.role-owner [data-act="imgpick"],body.role-owner [data-act="imgdel"]{display:none}
+
+/* dialogs with many choices (for example the four domains plus Cancel) wrap instead of spilling out of the box */
+#dlg .dbox{width:min(580px,94vw)}
+#dlg .dbtns{flex-wrap:wrap}
+
+/* ---- review of a change request ---- */
+#wpanel.xl .wbox{width:min(1180px,97vw)}
+#wpanel .crow .chips{grid-column:1}
+#wpanel .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+#wpanel .chip{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;border:1px solid var(--line2);color:var(--ink2)}
+#wpanel .chip.add{color:#7ef0ad;border-color:rgba(74,222,128,.5);background:rgba(74,222,128,.08)}
+#wpanel .chip.edit{color:#ffcf99;border-color:rgba(255,184,107,.5);background:rgba(255,184,107,.08)}
+#wpanel .chip.del{color:#ff9a9a;border-color:rgba(255,107,107,.5);background:rgba(255,107,107,.08)}
+#wpanel .rhead2{padding:6px 0 10px}
+#wpanel .rsent{font-size:17px;font-weight:600;line-height:1.4}
+#wpanel .rcols{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+#wpanel .rcols.nomap{grid-template-columns:1fr}
+#wpanel .rmap{position:sticky;top:0;border:1px solid var(--line);border-radius:14px;padding:10px 10px 8px;background:rgba(5,8,18,.55)}
+#wpanel .rtabs{display:inline-flex;border:1px solid var(--line2);border-radius:10px;overflow:hidden}
+#wpanel .rtabs button{background:none;border:0;padding:5px 14px;font-size:13px;color:var(--ink2)}
+#wpanel .rtabs button.on{background:rgba(122,162,255,.22);color:var(--ink)}
+#wpanel .rlegend{display:inline-flex;gap:6px;margin-left:10px;vertical-align:middle}
+#wpanel .rsvg{margin-top:8px;min-height:120px}
+#wpanel .oemap{width:100%;height:auto;max-height:58vh;display:block;margin:0 auto}
+#wpanel .oemap .oe-n{cursor:pointer;outline:none}
+#wpanel .oemap .oe-n:focus rect:first-of-type,#wpanel .oemap .oe-n.focus rect:first-of-type{filter:drop-shadow(0 0 5px #7aa2ff);stroke:#7aa2ff}
+#wpanel .oemap .oe-t{font:12px system-ui,sans-serif}
+#wpanel .oemap .oe-t.strike{text-decoration:line-through}
+#wpanel .oemap .oe-b{font:700 11px system-ui,sans-serif;fill:#0b1020}
+#wpanel .oemap .oe-l{font:10.5px system-ui,sans-serif;paint-order:stroke;stroke:#0a0f1f;stroke-width:3px;stroke-linejoin:round}
+#wpanel .rlist h4:first-child{margin-top:0}
+#wpanel .rtools{font-size:12.5px;color:var(--ink3);margin-bottom:4px}
+#wpanel .lnk{background:none;border:0;padding:0;color:var(--accent);font-size:12.5px;text-decoration:underline;cursor:pointer}
+#wpanel .rc{display:flex;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);border-left-width:4px;margin-bottom:8px}
+#wpanel .rc[data-node]{cursor:pointer}
+#wpanel .rc.add{border-left-color:#4ade80}#wpanel .rc.edit{border-left-color:#ffb86b}#wpanel .rc.del{border-left-color:#ff6b6b}
+#wpanel .rc.off{opacity:.5}
+#wpanel .rc.hl{background:rgba(122,162,255,.12);border-color:rgba(122,162,255,.6)}
+#wpanel .rc.conf{opacity:.7}
+#wpanel .rck{flex:none;padding-top:2px}
+#wpanel .rcb{flex:1;min-width:0}
+#wpanel .rct{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
+#wpanel .rv{display:inline-block;padding:0 8px;border-radius:7px;font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+#wpanel .rv.add{background:rgba(74,222,128,.16);color:#7ef0ad}
+#wpanel .rv.edit{background:rgba(255,184,107,.16);color:#ffcf99}
+#wpanel .rv.del{background:rgba(255,107,107,.16);color:#ff9a9a}
+#wpanel .rk{color:var(--ink3);font-size:12.5px}
+#wpanel .rtag{display:inline-block;padding:0 7px;border-radius:7px;background:rgba(255,255,255,.07);color:var(--ink2);font-size:11.5px}
+#wpanel .rcl{list-style:none;margin:7px 0 0;padding:0;font-size:13.5px;line-height:1.55}
+#wpanel .rcl li{padding:4px 0;border-top:1px dashed var(--line);overflow-wrap:anywhere}
+#wpanel .lt{display:inline-block;min-width:72px;margin-right:6px;color:var(--ink3);font-size:12px}
+#wpanel .lt.add{color:#7ef0ad}#wpanel .lt.del{color:#ff9a9a}#wpanel .lt.edit{color:#ffcf99}
+#wpanel .vb{color:#ff9a9a;text-decoration:line-through;text-decoration-color:rgba(255,154,154,.5)}
+#wpanel .va{color:#7ef0ad}
+#wpanel .ar{margin:0 6px;color:var(--ink3)}
+#wpanel .rl{color:var(--ink2);font-style:italic}
+#wpanel .dd{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--c);margin-right:5px}
+#wpanel i.none{color:var(--ink3)}
+#wpanel .rcx{margin-top:6px;color:#ffb86b;font-size:12.5px}
+@media (max-width:860px){#wpanel .rcols{grid-template-columns:1fr}#wpanel .rmap{position:static}}
+#wpanel .rw{margin:2px 0 0 78px}
+#wpanel .wl{display:inline-block;min-width:34px;color:var(--ink3);font-size:11.5px;text-transform:uppercase;letter-spacing:.06em}
+#wpanel .wl.now{color:#ffcf99}

@@ -26,9 +26,9 @@ export function createMemoryStore() {
   };
 }
 
-export async function createBlobStore(name = 'orbweave') {
+export async function createBlobStore(name = 'orbweave', opts = {}) {
   const { getStore } = await import('@netlify/blobs');
-  const s = getStore({ name, consistency: 'strong' });
+  const s = getStore({ name, consistency: 'strong', ...opts });
   return {
     kind: 'netlify-blobs',
     async get(key) {

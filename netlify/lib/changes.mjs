@@ -87,13 +87,14 @@ export function summarize(ops) {
   return s;
 }
 export function describe(ops) {
-  const s = summarize(ops), p = [];
-  if (s.entries.add) p.push(`${s.entries.add} added`);
-  if (s.entries.edit) p.push(`${s.entries.edit} edited`);
-  if (s.entries.delete) p.push(`${s.entries.delete} deleted`);
-  const t = p.length ? `Entries: ${p.join(', ')}` : '';
-  const o = s.other ? `${s.other} change${s.other === 1 ? '' : 's'} to categories, connection types, views or settings` : '';
-  return [t, o].filter(Boolean).join('. ') || 'No changes';
+  const s = statsOf(ops), p = [];
+  const n = (k, one, many) => k ? `${k} ${k === 1 ? one : many}` : '';
+  const ent = [s.added && `${s.added} added`, s.edited && `${s.edited} edited`, s.deleted && `${s.deleted} deleted`].filter(Boolean);
+  if (ent.length) p.push(`Entries: ${ent.join(', ')}`);
+  const con = [s.connAdded && `${s.connAdded} added`, s.connRemoved && `${s.connRemoved} removed`, s.connReversed && `${s.connReversed} reversed`, s.connChanged && `${s.connChanged} changed`].filter(Boolean);
+  if (con.length) p.push(`Connections: ${con.join(', ')}`);
+  if (s.other) p.push(n(s.other, 'change', 'changes') + ' to categories, connection types, views or settings');
+  return p.join('. ') || 'No changes';
 }
 
 /* ---------------- apply (three-way) ---------------- */
@@ -148,3 +149,77 @@ export function dropDangling(model) {
 }
 
 export const emptyModel = () => ({ app: 'orbweave', v: 1, types: [], relations: [], lenses: [], choices: {}, entries: [] });
+
+/* ---------------- a picture of a change: what the map looks like before and after ----------------
+   buildView(before, after, ops) returns the part of the map a reviewer needs: the entries the change touches, the entries next to them
+   (for context), and every connection between those, each marked added / removed / reversed / changed / unchanged. All names and
+   colours are included so the screen needs nothing else. before/after are whole models (after = the result of applying the change). */
+const NODE_CAP = 60;
+const linkList = e => Array.isArray(e && e.links) ? e.links.filter(l => l && typeof l.id === 'string' && typeof l.to === 'string') : [];
+export function buildView(before, after, ops) {
+  before = before || { entries: [], relations: [], types: [] }; after = after || before;
+  const entryOps = new Map(); ops.forEach((o, i) => { if (o.k === 'entry') entryOps.set(o.id, { op: o, i }); });
+  const bE = new Map((before.entries || []).map(e => [e.id, e])), aE = new Map((after.entries || []).map(e => [e.id, e]));
+  const touched = new Set(entryOps.keys());
+  /* every connection that starts or ends at a touched entry, in either version */
+  const edges = new Map();
+  const collect = (model, side) => {
+    for (const e of model.entries || []) for (const l of linkList(e)) {
+      if (!touched.has(e.id) && !touched.has(l.to)) continue;
+      const rec = edges.get(l.id) || { id: l.id, b: null, a: null };
+      rec[side] = { from: e.id, to: l.to, rel: l.rel || '', note: l.note || '' }; edges.set(l.id, rec);
+    }
+  };
+  collect(before, 'b'); collect(after, 'a');
+  const out = [];
+  for (const r of edges.values()) {
+    const b = r.b, a = r.a; let st = 'same';
+    if (b && !a) st = 'del'; else if (!b && a) st = 'add';
+    else if (b.from === a.from && b.to === a.to) st = (b.rel !== a.rel || b.note !== a.note) ? 'edit' : 'same';
+    else if (b.from === a.to && b.to === a.from) st = 'rev'; else st = 'edit';
+    const opsIdx = new Set();
+    if (st !== 'same') for (const id of [b && b.from, a && a.from]) { const eo = id && entryOps.get(id); if (eo) opsIdx.add(eo.i); }
+    out.push({ id: r.id, st, b, a, ops: [...opsIdx].sort((x, y) => x - y) });
+  }
+  /* which entries to draw: touched ones first, then neighbours that share a connection with them */
+  const order = [...touched]; const seen = new Set(order); let truncated = false;
+  for (const e of out) for (const id of [e.b && e.b.from, e.b && e.b.to, e.a && e.a.from, e.a && e.a.to]) if (id && !seen.has(id)) {
+    if (order.length >= NODE_CAP) { truncated = true; continue; } seen.add(id); order.push(id);
+  }
+  const keep = new Set(order.slice(0, NODE_CAP));
+  const nodes = [...keep].map(id => {
+    const eo = entryOps.get(id), cur = aE.get(id) || bE.get(id) || (eo && (eo.op.after || eo.op.before)) || { id, name: id };
+    const was = bE.get(id);
+    return { id, name: String(cur.name || cur.full || id), was: was && cur.name !== was.name ? String(was.name || '') : undefined, domain: cur.domain || '', type: cur.type || '',
+      st: eo ? (eo.op.op === 'add' ? 'add' : eo.op.op === 'delete' ? 'del' : 'edit') : 'ctx', ops: eo ? [eo.i] : [], fields: eo ? eo.op.fields : [] };
+  });
+  const edgesOut = out.filter(e => [e.b && e.b.from, e.b && e.b.to, e.a && e.a.from, e.a && e.a.to].filter(Boolean).every(id => keep.has(id)));
+  const rels = {}, types = {};
+  for (const m of [before, after]) {
+    for (const r of m.relations || []) rels[r.id] = { name: String(r.name || r.id), sym: !!r.sym, color: r.color || '#a8b3cf' };
+    for (const t of m.types || []) types[t.id] = { name: String(t.name || t.id), color: t.color || '#a8b3cf' };
+  }
+  /* connection types and categories that the change itself adds are not in `before` */
+  for (const o of ops) { if (o.k === 'relation' && o.after) rels[o.id] = { name: String(o.after.name || o.id), sym: !!o.after.sym, color: o.after.color || '#a8b3cf' };
+    if (o.k === 'type' && o.after) types[o.id] = { name: String(o.after.name || o.id), color: o.after.color || '#a8b3cf' }; }
+  return { nodes, edges: edgesOut, rels, types, truncated };
+}
+
+/* counts for a list row, without needing the whole model: entries by kind, connections by kind, everything else */
+export function statsOf(ops) {
+  const s = { added: 0, edited: 0, deleted: 0, connAdded: 0, connRemoved: 0, connReversed: 0, connChanged: 0, other: 0 };
+  const B = new Map(), A = new Map();
+  for (const o of ops) {
+    if (o.k !== 'entry') { s.other++; continue; }
+    if (o.op === 'add') s.added++; else if (o.op === 'delete') s.deleted++; else s.edited++;
+    if (o.before) for (const l of linkList(o.before)) B.set(l.id, { from: o.id, to: l.to, rel: l.rel || '', note: l.note || '' });
+    if (o.after) for (const l of linkList(o.after)) A.set(l.id, { from: o.id, to: l.to, rel: l.rel || '', note: l.note || '' });
+  }
+  for (const id of new Set([...B.keys(), ...A.keys()])) {
+    const b = B.get(id), a = A.get(id);
+    if (b && !a) s.connRemoved++; else if (!b && a) s.connAdded++;
+    else if (b.from === a.from && b.to === a.to) { if (b.rel !== a.rel || b.note !== a.note) s.connChanged++; }
+    else if (b.from === a.to && b.to === a.from) s.connReversed++; else s.connChanged++;
+  }
+  return s;
+}

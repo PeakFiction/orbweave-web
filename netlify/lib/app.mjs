@@ -6,7 +6,7 @@
      owner   no limits: also manages admins and owners, deletes workspaces */
 import { env } from './env.mjs';
 import { hashPassword, verifyPassword, dummyVerify, randomId, safeEqual, signToken, verifyToken } from './crypto.mjs';
-import { validateModel, cleanIncoming, byteSize, MAX_MODEL_BYTES, diffModel, applyOps, summarize, describe, emptyModel } from './changes.mjs';
+import { validateModel, cleanIncoming, byteSize, MAX_MODEL_BYTES, diffModel, applyOps, summarize, describe, emptyModel, buildView, statsOf } from './changes.mjs';
 
 export const ROLES = ['viewer', 'editor', 'admin', 'owner'];
 const RANK = { viewer: 1, editor: 2, admin: 3, owner: 4 };
@@ -169,7 +169,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
     return out;
   }
   const crSummary = c => ({ id: c.id, author: c.author, authorName: c.authorName, baseRev: c.baseRev, createdAt: c.createdAt, updatedAt: c.updatedAt, status: c.status,
-    summary: c.summary, count: c.ops.length, decidedBy: c.decidedBy, decidedAt: c.decidedAt, comment: c.comment, result: c.result });
+    summary: c.summary, stats: statsOf(c.ops), count: c.ops.length, decidedBy: c.decidedBy, decidedAt: c.decidedAt, comment: c.comment, result: c.result });
   const crFull = c => ({ ...crSummary(c), ops: c.ops.map((o, i) => ({ i, k: o.k, op: o.op, id: o.id, name: o.name, fields: o.fields, before: o.before, after: o.after })) });
 
   async function myState(id, user) {
@@ -226,7 +226,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
     if (seg === 'logout' && method === 'POST') return json(200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) });
 
     /* --- everything below needs a signed-in user --- */
-    const me = await authenticate(req); need(me, 'viewer');
+    const me = await authenticate(req); need(me, 'viewer'); ctx.me = me;
 
     if (seg === 'password' && method === 'POST') {
       const b = await readJson(req, 10_000);
@@ -339,8 +339,10 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
       }
       if (sub === 'meta' && method === 'GET') {
         const ws = (await readWs(id)).value;
-        return json(200, { rev: ws.rev, updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, mine: me.role === 'editor' ? await myState(id, me) : null,
-          openCount: RANK[me.role] >= RANK.admin ? (await store.list(`chg/${id}/open-`)).length : undefined });
+        /* the poll must not fail because of a side detail: if reading the review state breaks, report the workspace version anyway */
+        const soft = async f => { try { return await f(); } catch (e) { console.error('meta side read failed', e && e.stack || e); return undefined; } };
+        return json(200, { rev: ws.rev, updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, mine: me.role === 'editor' ? ((await soft(() => myState(id, me))) ?? { state: 'none' }) : null,
+          openCount: RANK[me.role] >= RANK.admin ? await soft(async () => (await store.list(`chg/${id}/open-`)).length) : undefined });
       }
 
       /* direct save: admins and owners only */
@@ -400,11 +402,13 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
         return json(200, { open: mine ? [crSummary(mine)] : [], decided: (await listDecided(id, 100)).filter(c => c.author === me.username).slice(0, 10).map(crSummary) });
       }
       if (sub === 'changes' && parts[3] && !parts[4] && method === 'GET') {
-        need(me, 'admin'); const cid = parts[3];
+        need(me, 'editor'); const cid = parts[3];
         for (const c of await openRequests(id)) if (c.id === cid) {
+          if (RANK[me.role] < RANK.admin && c.author !== me.username) fail(403, 'Your role does not allow that.');
           const ws = (await readWs(id)).value; const dry = applyOps(ws.model, c.ops);
-          return json(200, { change: crFull(c), preview: { applied: dry.applied, already: dry.already, conflicts: dry.conflicts }, headRev: ws.rev });
+          return json(200, { change: crFull(c), preview: { applied: dry.applied, already: dry.already, conflicts: dry.conflicts }, view: buildView(ws.model, dry.model, c.ops), headRev: ws.rev });
         }
+        need(me, 'admin');
         const dec = (await listDecided(id, 200)).find(c => c.id === cid); if (dec) return json(200, { change: crFull(dec) });
         fail(404, 'No such change request.');
       }
@@ -463,8 +467,11 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
     try { return await route(req, ctx); }
     catch (e) {
       if (e instanceof HttpError) return json(e.status, { error: e.message, ...(e.extra || {}) });
-      console.error('api error', e && e.stack || e);
-      return json(500, { error: 'Something went wrong on the server.' });
+      const ref = randomId(6);
+      console.error(`api error [${ref}] ${req.method} ${new URL(req.url).pathname}`, e && e.stack || e);
+      /* signed-in people get the technical reason too, so a problem can be reported precisely; anonymous callers get nothing */
+      const detail = ctx.me ? String(e && (e.name ? e.name + ': ' : '') + (e && e.message || e)).slice(0, 300) : undefined;
+      return json(500, { error: 'Something went wrong on the server.', ref, ...(detail ? { detail } : {}) });
     }
   }
   return { handle };

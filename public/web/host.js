@@ -15,6 +15,7 @@
         body: body !== undefined ? JSON.stringify(body) : undefined });
     } catch (e) { return { status: 0, ok: false, body: { error: 'Cannot reach the server. Check the connection.' } }; }
     let j = {}; try { j = await r.json(); } catch (_) {}
+    if (r.status >= 500 && j && j.error && (j.ref || j.detail)) j.error += ' (reference ' + (j.ref || '?') + (j.detail ? ': ' + j.detail : '') + ')';   // lets a problem be reported precisely
     if (r.status === 401 && !/^\/(login|setup|session)/.test(path)) emit('authlost');
     if (r.status === 403 && j && j.mustChange) emit('mustchange');
     return { status: r.status, ok: r.ok, body: j };

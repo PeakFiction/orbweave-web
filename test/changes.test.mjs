@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { diffModel, applyOps, validateModel, cleanIncoming, sanitize, emptyModel, describe } from '../netlify/lib/changes.mjs';
+import { diffModel, applyOps, validateModel, cleanIncoming, sanitize, emptyModel, describe, buildView, statsOf } from '../netlify/lib/changes.mjs';
 
 let n = 0; const t = (name, f) => { f(); n++; console.log('ok', name); };
 const base = () => ({ app: 'orbweave', v: 1, types: [{ id: 't1', name: 'Server' }], relations: [], lenses: [], choices: { owner: ['A'] }, ea: {},
@@ -30,7 +30,7 @@ t('diff: add, edit, delete, settings', () => {
   const ops = diffModel(a, b); const key = ops.map(o => `${o.k}:${o.op}:${o.id}`).sort();
   assert.deepEqual(key, ['choices:set:choices', 'entry:add:e4', 'entry:delete:e3', 'entry:edit:e2', 'type:edit:t1']);
   assert.deepEqual(ops.find(o => o.id === 'e2').fields, ['desc']);
-  assert.match(describe(ops), /1 added, 1 edited, 1 deleted/);
+  assert.match(describe(ops), /Entries: 1 added, 1 edited, 1 deleted/);
 });
 t('apply: clean apply onto the same base', () => {
   const a = base(), b = clone(a); b.entries[1].desc = 'new'; b.entries.push({ id: 'e4', name: 'Four', links: [] });
@@ -86,4 +86,38 @@ t('apply: ops cannot write prototype keys', () => {
   const r = applyOps(a, ops); assert.equal(r.model.entries[0].desc, 'ok'); assert.equal({}.polluted, undefined);
 });
 t('emptyModel is valid', () => assert.equal(validateModel(emptyModel()), ''));
+const lm = () => ({ app: 'orbweave', v: 1, types: [{ id: 't1', name: 'Server', color: '#112233' }], relations: [{ id: 'r1', name: 'realizes', color: '#abcdef' }, { id: 'r2', name: 'serves' }], lenses: [], choices: {}, ea: {},
+  entries: [{ id: 'a', name: 'Portal', domain: 'application', type: 't1', links: [{ id: 'L1', to: 'b', rel: 'r1' }, { id: 'L2', to: 'c', rel: 'r2' }] },
+            { id: 'b', name: 'Lake', domain: '', links: [] }, { id: 'c', name: 'Ledger', domain: 'data', links: [] }, { id: 'd', name: 'Far away', links: [] }] });
+t('view: a reversed connection is one edge marked rev, both ends flagged, ops grouped', () => {
+  const a = lm(), b = clone(a); const l = b.entries[0].links.shift(); b.entries[1].links.push({ ...l, to: 'a' });
+  const ops = diffModel(a, b); const v = buildView(a, applyOps(a, ops).model, ops);
+  const e = v.edges.find(x => x.id === 'L1'); assert.equal(e.st, 'rev'); assert.deepEqual([e.b.from, e.b.to, e.a.from, e.a.to], ['a', 'b', 'b', 'a']); assert.equal(e.ops.length, 2);
+  assert.equal(v.edges.find(x => x.id === 'L2').st, 'same');
+  assert.ok(v.nodes.find(x => x.id === 'c').st === 'ctx' && v.nodes.find(x => x.id === 'a').st === 'edit'); assert.ok(!v.nodes.some(x => x.id === 'd'));
+  assert.equal(v.rels.r1.name, 'realizes'); assert.equal(v.types.t1.color, '#112233');
+  assert.deepEqual(statsOf(ops), { added: 0, edited: 2, deleted: 0, connAdded: 0, connRemoved: 0, connReversed: 1, connChanged: 0, other: 0 });
+  assert.match(describe(ops), /Connections: 1 reversed/);
+});
+t('view: a new entry with a connection, a deleted entry takes its connections with it, a rename keeps the old name', () => {
+  const a = lm(), b = clone(a); b.entries.push({ id: 'n', name: 'New thing', domain: 'business', links: [{ id: 'L9', to: 'c', rel: 'r2' }] }); b.entries[2].name = 'General Ledger'; b.entries.splice(1, 1);
+  const ops = diffModel(a, b); const r = applyOps(a, ops); const v = buildView(a, r.model, ops);
+  assert.equal(v.nodes.find(x => x.id === 'n').st, 'add'); assert.equal(v.nodes.find(x => x.id === 'b').st, 'del');
+  const c = v.nodes.find(x => x.id === 'c'); assert.equal(c.st, 'edit'); assert.equal(c.was, 'Ledger'); assert.equal(c.name, 'General Ledger');
+  assert.equal(v.edges.find(x => x.id === 'L9').st, 'add'); assert.equal(v.edges.find(x => x.id === 'L1').st, 'del');
+});
+t('view: connection type change and settings-only changes', () => {
+  const a = lm(), b = clone(a); b.entries[0].links[0].rel = 'r2'; b.choices = { x: ['1'] };
+  const ops = diffModel(a, b); const v = buildView(a, applyOps(a, ops).model, ops);
+  assert.equal(v.edges.find(x => x.id === 'L1').st, 'edit'); assert.equal(v.edges.find(x => x.id === 'L1').b.rel, 'r1'); assert.equal(v.edges.find(x => x.id === 'L1').a.rel, 'r2');
+  assert.equal(statsOf(ops).other, 1);
+});
+t('view: with no entry changes the picture is empty and never throws', () => {
+  const a = lm(), b = clone(a); b.relations[0].name = 'realises'; const ops = diffModel(a, b); const v = buildView(a, applyOps(a, ops).model, ops);
+  assert.equal(v.nodes.length, 0); assert.equal(v.rels.r1.name, 'realises'); buildView(null, null, []);
+});
+t('view: hostile input (odd links, missing names) does not throw', () => {
+  const a = lm(), b = clone(a); b.entries[0].links.push(null, { id: 5 }, { to: 'zz' }, { id: 'Lx', to: 'nope', rel: 'r1' }); b.entries[1].name = undefined;
+  const ops = diffModel(a, b); buildView(a, applyOps(a, ops).model, ops); statsOf(ops);
+});
 console.log(`changes: ${n} passed`);

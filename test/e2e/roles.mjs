@@ -72,7 +72,7 @@ try {
   await admin.waitForFunction(() => /change request/.test(document.querySelector('#rolebar').textContent), { timeout: 9000 });
   ok(true, 'admin banner: ' + await admin.$eval('#rolebar', e => e.textContent));
   await admin.click('#rolebar [data-b="review"]'); await ready(admin, '#wpanel .crow.open'); await admin.screenshot({ path: SHOTS + '/e2e-review-list.png' });
-  await admin.click('#wpanel .crow.open'); await ready(admin, '#wpanel .oplist'); await sleep(200); await admin.screenshot({ path: SHOTS + '/e2e-review.png' });
+  await admin.click('#wpanel .crow.open'); await ready(admin, '#wpanel .rc'); await sleep(200); await admin.screenshot({ path: SHOTS + '/e2e-review.png' });
   const nOps = await admin.$$eval('#wpanel input[data-op]', l => l.length); ok(nOps === 2, 'review lists 2 operations (' + nOps + ')');
   await admin.click('[data-w="approve"]'); await admin.waitForFunction(() => /Approved/.test(document.querySelector('#toast').textContent), { timeout: 8000 });
   ok(true, 'approved: ' + await admin.$eval('#toast', e => e.textContent));
