@@ -1,13 +1,20 @@
 /* The model: validation, diff, three-way merge.
-   A model is { app:'orbweave', v:1, types[], relations[], lenses[], choices{}, ea{}, entries[] }.
+   A model is { app:'orbweave', v:1, types[], relations[], lenses[] (called Filters on screen), choices{}, ea{}, entries[],
+   and optionally stakeholders[], concerns[], viewpoints[], views[] }.
    An editor never writes the model. The server diffs what they sent against the version they started from and stores the
    difference as a list of operations. An admin approves operations; applying them onto the CURRENT model is a three-way merge:
    a change is applied when the thing it touches has not been changed by someone else in the meantime (field by field). */
 
 export const MAX_MODEL_BYTES = 4_500_000;               // Netlify buffers up to 6 MB per request/response; stay well below
 const DANGEROUS = new Set(['__proto__', 'constructor', 'prototype']);
-const ARRAYS = [['types', 'type'], ['relations', 'relation'], ['lenses', 'view'], ['entries', 'entry']];
-const VOLATILE = { entry: new Set(['x', 'y', 'updated']), type: new Set(), relation: new Set(), view: new Set() };
+const ARRAYS = [['types', 'type'], ['relations', 'relation'], ['lenses', 'filter'], ['entries', 'entry']];
+/* Added with the viewpoints release. Older models do not have them, so they are optional and read as empty lists. */
+const OPTIONAL = [['stakeholders', 'stakeholder'], ['concerns', 'concern'], ['viewpoints', 'viewpoint'], ['views', 'archview']];
+const ALL = [...ARRAYS, ...OPTIONAL];
+/* kind -> list. 'view' is the old name of a filter; changes saved before the rename still say 'view'. */
+const KIND_LIST = { entry: 'entries', type: 'types', relation: 'relations', filter: 'lenses', view: 'lenses', stakeholder: 'stakeholders', concern: 'concerns', viewpoint: 'viewpoints', archview: 'views' };
+const VOLATILE = { entry: new Set(['x', 'y', 'updated']), type: new Set(), relation: new Set(), filter: new Set(), view: new Set(), stakeholder: new Set(), concern: new Set(), viewpoint: new Set(), archview: new Set() };
+const listOf = (m, k) => Array.isArray(m && m[k]) ? m[k] : [];
 const URLISH = /^(https?:\/\/|mailto:)/i;
 
 /* deep clone through JSON, dropping keys that could poison an object's prototype */
@@ -19,9 +26,10 @@ export function validateModel(m) {
   if (!m || typeof m !== 'object' || Array.isArray(m)) return 'The model is not an object.';
   if (m.app !== 'orbweave') return 'This is not an Orbweave model.';
   for (const [k] of ARRAYS) if (!Array.isArray(m[k])) return `The model has no ${k} list.`;
-  for (const [k] of ARRAYS) {
+  for (const [k] of OPTIONAL) if (m[k] != null && !Array.isArray(m[k])) return `The ${k} list is malformed.`;
+  for (const [k] of ALL) {
     const seen = new Set();
-    for (const it of m[k]) {
+    for (const it of listOf(m, k)) {
       if (!it || typeof it !== 'object' || typeof it.id !== 'string' || !it.id) return `An item in ${k} has no id.`;
       if (seen.has(it.id)) return `Two items in ${k} share the id ${it.id}.`;
       seen.add(it.id);
@@ -64,8 +72,8 @@ const labelOf = (it, kind) => String((kind === 'entry' ? (it.name || it.full) : 
 /* ---------------- diff ---------------- */
 export function diffModel(base, next) {
   const ops = [];
-  for (const [arr, kind] of ARRAYS) {
-    const B = new Map(base[arr].map(x => [x.id, x])), N = new Map(next[arr].map(x => [x.id, x]));
+  for (const [arr, kind] of ALL) {
+    const B = new Map(listOf(base, arr).map(x => [x.id, x])), N = new Map(listOf(next, arr).map(x => [x.id, x]));
     for (const [id, n] of N) {
       const b = B.get(id);
       if (!b) ops.push({ k: kind, op: 'add', id, name: labelOf(n, kind), fields: [], before: null, after: n });
@@ -93,7 +101,7 @@ export function describe(ops) {
   if (ent.length) p.push(`Entries: ${ent.join(', ')}`);
   const con = [s.connAdded && `${s.connAdded} added`, s.connRemoved && `${s.connRemoved} removed`, s.connReversed && `${s.connReversed} reversed`, s.connChanged && `${s.connChanged} changed`].filter(Boolean);
   if (con.length) p.push(`Connections: ${con.join(', ')}`);
-  if (s.other) p.push(n(s.other, 'change', 'changes') + ' to categories, connection types, views or settings');
+  if (s.other) p.push(n(s.other, 'change', 'changes') + ' to categories, connection types, filters, viewpoints, views or settings');
   return p.join('. ') || 'No changes';
 }
 
@@ -116,8 +124,9 @@ export function applyOps(current, ops, select = null) {
       if (clash.length) { res.conflicts.push({ i, reason: `${op.name} were also changed by someone else (${clash.join(', ')}).` }); return; }
       const next = { ...cur }; setFields(next, after, mine); model[key] = next; res.applied.push(i); return;
     }
-    const arr = { entry: 'entries', type: 'types', relation: 'relations', view: 'lenses' }[op.k];
+    const arr = KIND_LIST[op.k];
     if (!arr) { res.conflicts.push({ i, reason: 'Unknown kind of change.' }); return; }
+    if (!Array.isArray(model[arr])) model[arr] = [];
     const list = model[arr], idx = list.findIndex(x => x.id === op.id), cur = idx >= 0 ? list[idx] : null;
     if (op.op === 'add') {
       if (!cur) { list.push(sanitize(op.after)); res.applied.push(i); }
@@ -146,6 +155,10 @@ export function applyOps(current, ops, select = null) {
 export function dropDangling(model) {
   const ids = new Set(model.entries.map(e => e.id));
   for (const e of model.entries) if (Array.isArray(e.links)) e.links = e.links.filter(l => l && ids.has(l.to));
+  /* a removed stakeholder or concern must not stay referenced by the things that pointed at it */
+  const keep = (list, field, valid) => { for (const it of listOf(model, list)) if (it && Array.isArray(it[field])) it[field] = it[field].filter(x => valid.has(x)); };
+  const sh = new Set(listOf(model, 'stakeholders').map(x => x.id)), co = new Set(listOf(model, 'concerns').map(x => x.id));
+  keep('concerns', 'stakeholders', sh); keep('viewpoints', 'stakeholders', sh); keep('viewpoints', 'concerns', co); keep('views', 'concerns', co);
 }
 
 export const emptyModel = () => ({ app: 'orbweave', v: 1, types: [], relations: [], lenses: [], choices: {}, entries: [] });

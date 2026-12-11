@@ -21,7 +21,7 @@ const DOCS=[
 <li><b>Classic</b> is the original Orbweave: a free-floating map of anything you want to understand (people, ideas, projects, courses, tools, terms, tasks), where you define your own categories and your own connection words.</li>
 <li><b>Enterprise</b> is for application and enterprise architecture. It draws the same data as a readable diagram of boxes inside boxes, in <b>ArchiMate 3.2</b> terms with <b>TOGAF</b> tags, checks your connections against the ArchiMate rules, and reads and writes the standard ArchiMate exchange file.</li>
 </ul>
-<p>Both modes share the same building blocks: <b>entries</b> (the things), <b>categories</b> (what kind of thing), <b>connections</b> (how things relate), <b>views</b> (saved ways of looking) and <b>details</b> (extra fields you define). If you know one mode, you know most of the other.</p>
+<p>Both modes share the same building blocks: <b>entries</b> (the things), <b>categories</b> (what kind of thing), <b>connections</b> (how things relate), <b>filters</b> (saved ways of narrowing the map) and <b>details</b> (extra fields you define). If you know one mode, you know most of the other.</p>
 <div class="tip">New here? Take the tutorial for your mode (Settings → Tutorial &amp; help, or the buttons on the start screen). Each is about two to three minutes, runs on a practice model, and never touches a workspace.</div>`},
 
 {id:'modes',group:'start',mode:'both',title:'Classic or Enterprise',html:`
@@ -72,7 +72,7 @@ const DOCS=[
 <tr><td>Go back or forward through what you opened</td><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>Alt</kbd>+<kbd>→</kbd>, or the arrow buttons</td></tr>
 <tr><td>Let go of a selection</td><td><kbd>Esc</kbd></td></tr>
 </tbody></table>
-<p>On the left, the list of categories shows how many entries each has; click one to hide or show it. Below it are your <b>views</b> and the list of connection types, where you can switch types off to simplify the picture.</p>`},
+<p>On the left, the list of categories shows how many entries each has; click one to hide or show it. Below it are your <b>filters</b> and the list of connection types, where you can switch types off to simplify the picture.</p>`},
 
 {id:'entries',group:'classic',mode:'both',title:'Entries',html:`
 <p>An entry is one thing: a person, a task, an application, an idea. Click it to read it; press the pencil (or <kbd>E</kbd>) to edit; the star (or <kbd>S</kbd>) marks a favourite. These are its fields:</p>
@@ -135,12 +135,38 @@ const DOCS=[
 <p>In Enterprise mode a category also sits inside one <b>domain</b> (<a href="#" data-doc="ent-domains">Domains</a>), and entries do not need a category at all. Deleting a category moves its entries to another category; Orbweave asks first, and refuses if it is your only category and has entries. The same page edits the two shared lists, <b>Status</b> and <b>Privacy label</b>: add, reorder, sort, delete or reset them. Choice fields everywhere open a searchable list, and you can add a new choice straight from the dropdown.</p>
 <div class="tip">Settings changes are not saved until you press <b>Save changes</b> at the bottom. <b>Revert changes</b> puts everything back as it was when you opened Settings, and closing with unsaved changes asks first.</div>`},
 
-{id:'views',group:'classic',mode:'both',title:'Views',html:`
-<p>A view is a saved way of looking: which categories, connection types and entries to show. There are two built in, <b>Everything</b> and <b>Starred only</b>. Yours appear under them on the left of the map.</p>
+{id:'filters',group:'classic',mode:'both',title:'Filters',html:`
+<p>A filter is a saved way of narrowing the map: which categories, connection types and entries to show. There are two built in, <b>Everything</b> and <b>Starred only</b>. Yours appear under them on the left of the map.</p>
 <ul>
-<li>Press the <b>＋</b> next to Views to save whatever you have filtered right now (categories hidden, connection types switched off, and so on).</li>
-<li><b>Settings → Views</b> lets you build, rename and edit views.</li>
-<li>In Enterprise mode, Orbweave also keeps one view per ArchiMate layer (“Application layer only” and so on) once at least two layers are in use.</li>
+<li>Press the <b>＋</b> next to Filters to save whatever you have filtered right now (categories hidden, connection types switched off, and so on).</li>
+<li><b>Settings → Filters</b> lets you build, rename and edit filters.</li>
+<li>In Enterprise mode, Orbweave also keeps one filter per ArchiMate layer (“Application layer only” and so on) once at least two layers are in use.</li>
+</ul>
+<div class="tip">Filters used to be called “Views”. In architecture work a <b>view</b> is something more specific, see <i>Stakeholders, viewpoints and views</i>. Your saved filters were not changed.</div>`},
+
+{id:'viewpoints',group:'classic',mode:'both',title:'Stakeholders, viewpoints and views',html:`
+<p>This follows the way TOGAF and ArchiMate (both from The Open Group) describe architecture work, which in turn follows the standard ISO/IEC/IEEE 42010. The chain is:</p>
+<p><b>stakeholder</b> → has <b>concerns</b> → a <b>viewpoint</b> says how to look at them → a <b>view</b> applies that viewpoint to your workspace.</p>
+<ul>
+<li><b>Stakeholder</b>: someone who needs something from the architecture (a security officer, a project manager, an operations team).</li>
+<li><b>Concern</b>: something a stakeholder cares about (cost, security, the risk of a change, who is responsible).</li>
+<li><b>Viewpoint</b>: a reusable recipe. It says which things to show for a kind of stakeholder, and it is not tied to your data. Orbweave has <b>33 built in</b> (8 named in TOGAF 9.1’s recommended views, 25 from ArchiMate 3.2’s examples), written in its own words, and you can make your own or copy a built-in one and change it.</li>
+<li><b>View</b>: a viewpoint applied to this workspace, for chosen concerns. Pick one from the <b>View</b> bar at the top of the map or the Index; the map and the Index then show only what the viewpoint is about. You can also combine it with a filter.</li>
+</ul>
+<h3>Where it is</h3>
+<ul>
+<li><b>Settings → Viewpoints</b> has four pages: Stakeholders & concerns, Viewpoints, Views and Coverage. Press <b>Viewpoints and views…</b> under Filters on the left of the map to get there.</li>
+<li>The built-in viewpoints are about ArchiMate elements, so they appear when Enterprise mode is on and your entries have an ArchiMate element (through their category, or set on the entry). Your own viewpoints can instead pick plain categories and work in both modes.</li>
+<li>Connections are shown when both ends are in the view.</li>
+</ul>
+<h3>Coverage</h3>
+<p>The Coverage page, also an Index tab, lists the <b>concerns with no view</b>: things someone cares about that nothing in the workspace answers yet. A concern counts as answered when at least one view lists it. It also lists stakeholders with no concerns, concerns nobody has claimed, and views that answer nothing.</p>
+<h3>Limits</h3>
+<ul>
+<li>A view is a saved scope (a viewpoint plus the concerns it answers). Positions and layout are not saved per view: the diagram lays itself out.</li>
+<li>Viewpoints choose entries, not connection types. A viewpoint’s element list is a reading of what that viewpoint is about; ArchiMate itself describes its example viewpoints as informative, and TOGAF does not name ArchiMate elements for its views.</li>
+<li>Matrices (which things connect to which) and a rulebook of your own for allowed connections are not part of this yet.</li>
+<li>Files saved by the desktop app that predate this open normally. A desktop copy of Orbweave ignores and drops this information if it saves the file.</li>
 </ul>`},
 
 {id:'trace',group:'classic',mode:'both',title:'Follow what moves',html:`
@@ -191,10 +217,10 @@ const DOCS=[
 </ul>
 <h3>No category</h3>
 <p>An entry may have a domain and no category. It shows in the diagram under “<i>Domain</i> · No category”, in the sidebar under <b>No category</b>, and as “—” in the Index. Deleting a category leaves its entries without one and keeps their domain.</p>
-<h3>Filtering and views</h3>
+<h3>Filtering</h3>
 <ul>
 <li>The <b>Domains</b> chips at the top of the sidebar hide and show a whole domain, with counts.</li>
-<li>Four built-in views, <b>Business domain</b>, <b>Application domain</b>, <b>Data domain</b> and <b>Technology domain</b>, show one domain only. Your own views can hide domains too (<b>Settings → Views</b>).</li>
+<li>Four built-in filters, <b>Business domain</b>, <b>Application domain</b>, <b>Data domain</b> and <b>Technology domain</b>, show one domain only. Your own filters can hide domains too (<b>Settings → Filters</b>).</li>
 <li>The sidebar groups categories under their domain. The Index has a domain pill row and a Domain column, and Layers can group by domain.</li>
 <li>In search, <code>domain:data</code> finds every entry in the Data domain.</li>
 </ul>
@@ -221,7 +247,7 @@ const DOCS=[
 <h3>Adding and editing</h3>
 <p>Use the bar at the bottom, or select a box and press <b>Add inside this</b>, which creates the entry already part of it. You cannot drag cards in the diagram: to move one, change what it is part of. Double-clicking empty space shows a hint saying so.</p>
 <h3>Diagram or Free</h3>
-<p><b>Free</b> is the floating map. The positions you gave things there are kept in the workspace, whichever view you are in.</p>
+<p><b>Free</b> is the floating map. The positions you gave things there are kept in the workspace, whichever filter or view you are in.</p>
 <h3>If it looks flat</h3>
 <p>Everything in one row of boxes per category means nothing is “part of” anything yet. Map a connection type to Aggregation or Composition (usually “is part of”) and connect things with it.</p>`},
 
@@ -299,36 +325,52 @@ const DOCS=[
 <p>The Open Group’s XML schema is not bundled with the app. To validate an exported file yourself, download the schema from the Open Group and use any XML validator.</p>`},
 
 {id:'roles',group:'files',mode:'both',title:'Accounts, roles and approvals',html:`
-<p>Every person has their own account. There is no sign-up: an administrator creates it and gives you a temporary password, and you choose your own the first time you sign in. Passwords need at least 12 characters. Your session ends after 12 hours, or when an administrator changes your password, role or access.</p>
-<table class="dt"><thead><tr><th>Role</th><th>Can</th></tr></thead><tbody>
-<tr><td><b>Viewer</b></td><td>open workspaces and explore them, search, export. Cannot change anything.</td></tr>
-<tr><td><b>Editor</b></td><td>do everything a viewer can, and edit. Edits are <b>not</b> written to the workspace: they are sent to an admin as a <b>change request</b> and appear for everyone only once approved.</td></tr>
-<tr><td><b>Admin</b></td><td>edit directly (saves apply at once), approve or reject editors’ changes, create and manage viewers and editors, create and rename workspaces, restore earlier versions, read the activity log.</td></tr>
-<tr><td><b>Owner</b></td><td>no limits: also manages admins and other owners, and deletes workspaces. There is always at least one active owner.</td></tr>
+<h3>Accounts and sign-in</h3>
+<p>Everyone has their own account, made with their email address. Depending on how the site owner set it up, you either create it yourself (<b>Create an account</b>: we email a 6-digit code, then you choose a password) or you are invited by email. Passwords need at least 12 characters. Your session ends after 12 hours, or when your password is changed or reset.</p>
+<p><b>Two-step verification is required for everyone.</b> The first time you sign in you set up an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy…) by scanning a picture or typing a key, and you are given 8 <b>recovery codes</b>. Each recovery code works once. Keep them somewhere safe: if you lose your phone they are the only way back in, apart from asking the site owner to reset your two-step verification. <b>Account → Account and security</b> lets you change your password or email address and make new recovery codes.</p>
+<h3>Workspaces</h3>
+<p>You can have several workspaces. Whoever creates one is its <b>superadmin</b>. Each workspace has its own people and its own roles, so you can be a superadmin in one, an editor in another and a viewer in a third. <b>Account → Workspaces…</b> switches between them.</p>
+<table class="dt"><thead><tr><th>Level</th><th>Can</th></tr></thead><tbody>
+<tr><td><b>Superadmin</b></td><td>everything in that workspace: edit directly, approve changes, invite people, change roles, make and edit roles, appoint and remove admins, rename it, restore earlier versions, <b>delete it</b>, or <b>hand it over</b> to someone who already has access (you then become an admin). A superadmin controls only the workspaces they made or were handed.</td></tr>
+<tr><td><b>Admin</b></td><td>the same, except: cannot delete the workspace, cannot appoint or remove admins, and cannot change the superadmin or other admins.</td></tr>
+<tr><td><b>Custom roles</b></td><td>made by a superadmin or admin, with any name. Each says which of these a person may do: add entries, edit entries and connections, delete entries, change categories, connection types, filters, viewpoints and settings, approve other people’s changes. A role is either <b>direct</b> (what it allows is saved at once) or <b>needs approval</b> (changes wait for an approver).</td></tr>
+<tr><td><b>Editor</b></td><td>a ready-made role: may add, edit, delete and restructure, but every change <b>waits for approval</b> and appears for everyone only once approved.</td></tr>
+<tr><td><b>Viewer</b></td><td>a ready-made role: opens the workspace and explores it, searches, exports. Cannot change anything.</td></tr>
+<tr><td><b>Owner</b></td><td>the person running the site. Sees every account and every workspace and can do anything in them. Has an <b>Owner page</b>. The owner account cannot be deleted, and there is always at least one active owner.</td></tr>
 </tbody></table>
-<p>The roles are enforced by the server. Hiding a button in the page is only a convenience: a request the role does not allow is refused whatever the page does.</p>
-<h3>If you are an editor</h3>
+<p>All of this is enforced by the server. Hiding a button in the page is only a convenience: a request the role does not allow is refused whatever the page does.</p>
+<h3>Inviting people</h3>
+<p>On the <b>Superadmin / Admin page → People</b>, enter an email address and choose what the person can do. Nobody is added without an email going to their own address.</p>
+<ul>
+<li><b>Editor, admin or a custom role</b> need an account. If the address already has one, the person is added at once. If not, the email leads them through making one and they join the workspace straight away.</li>
+<li><b>View-only link</b> needs no account at all: the person gets a private link by email and can look but not change. Anyone holding the link can view, so you can switch each link off on the same page. Links last 90 days.</li>
+<li>Invitations last 14 days and can be withdrawn before they are used.</li>
+</ul>
+<h3>If your changes need approval</h3>
 <ul>
 <li>Edit as usual. The status at the bottom-left says <b>Sent for review</b> and a bar shows what is waiting. Keep editing: the waiting request is updated, not duplicated.</li>
 <li>If someone else changes the workspace meanwhile, your changes are carried onto the newest version. Anything that touches the same thing someone else changed is dropped, and you are told.</li>
-<li>If an admin rejects your changes, you see the reason. Editing again sends a new request.</li>
-<li>Until a change is approved, nobody else sees it, and an admin may approve only part of it.</li>
-<li>While a request is waiting, <b>Details</b> in the bar (or <b>Account → My changes…</b>) shows it in plain words and as a small map, exactly as the admin will see it.</li>
+<li>If an approver rejects your changes, you see the reason. Editing again sends a new request.</li>
+<li>Until a change is approved, nobody else sees it, and an approver may approve only part of it.</li>
+<li><b>Details</b> in the bar (or <b>Account → My changes…</b>) shows your request in plain words and as a small map, exactly as the approver will see it.</li>
 </ul>
-<h3>If you are an admin</h3>
+<h3>If you approve changes</h3>
 <ul>
-<li>A bar tells you when changes are waiting; <b>Account → Review changes</b> opens the list. Opening a request shows a one-sentence summary, a card for every change in plain words (old value crossed out, new value in green), and a small map of the entries it touches. The map has three views: <b>Changes</b> (green is new, amber is changed, red is removed), <b>Before</b> and <b>After</b> (what the map will look like if the ticked changes are approved). Click an entry on the map to find its card, or a card to find the entry. Untick cards to leave them out; the map greys them. Then choose <b>Approve</b>, or <b>Reject…</b> with a reason. The two halves of a reversed connection always travel together.</li>
+<li>A bar tells you when changes are waiting; <b>Account → Review changes</b> opens the list. A request shows a one-sentence summary, a card for every change in plain words (old value crossed out, new value in green), and a small map of the entries it touches. The map has three views: <b>Changes</b>, <b>Before</b> and <b>After</b>. Tick or untick cards to approve only part.</li>
 <li>Parts that no longer fit the workspace (someone changed the same field, or deleted the entry) are shown and left unticked; the rest can still be approved.</li>
-<li><b>Account → Users…</b> creates accounts (a random temporary password is shown once), changes roles, resets passwords and disables accounts. You can only manage users below your own role.</li>
-<li><b>Account → Activity…</b> lists sign-ins, saves, approvals and account changes.</li>
-</ul>`},
+<li><b>Roles</b> (on the admin page) lets you create a role, rename it, and tick what it allows. A change applies to everyone who holds the role straight away.</li>
+<li><b>Activity</b> and <b>Versions</b> list what happened in this workspace and let you restore an earlier version.</li>
+</ul>
+<h3>If you are the owner</h3>
+<p>The <b>Owner page</b> has: an overview with who may create accounts (by invitation only, anyone with an email code, or nobody) and how many workspaces each person may create; every <b>account</b> (reset two-step verification or a password, disable, make or remove another owner, delete, add an account by hand); every <b>workspace</b> (open any of them); the <b>Outbox</b> (see below); and a site-wide <b>activity</b> log. If you lose your authenticator and your recovery codes, the setup key from the site’s settings lets you recover the owner account.</p>
+<p><b>Outbox:</b> when no email service is connected, or sending fails, nothing is emailed. The message (a code or a link) waits on the Owner page for you to pass on by hand.</p>`},
 
 {id:'files',group:'files',mode:'both',title:'Workspaces, saving and history',html:`
 <ul>
-<li><b>Workspaces.</b> A workspace is one map, stored on the server. The start screen lists them; <b>Account → Switch workspace…</b> returns to the list. Only admins create or rename workspaces; only an owner deletes one.</li>
-<li><b>It saves by itself</b> (admins and owners), a moment after each change. <kbd>Ctrl/⌘</kbd>+<kbd>S</kbd> forces it. The status button in the bottom-left shows what the app last did.</li>
+<li><b>Workspaces.</b> A workspace is one map, stored on the server. The start screen lists them; <b>Account → Workspaces…</b> returns to the list. Anyone with an account can create workspaces (up to the limit the owner sets); admins rename them; only a superadmin or the owner deletes one.</li>
+<li><b>It saves by itself</b> (for anyone whose changes do not need approval), a moment after each change. <kbd>Ctrl/⌘</kbd>+<kbd>S</kbd> forces it. The status button in the bottom-left shows what the app last did.</li>
 <li><b>Everyone sees the newest version.</b> The page checks every few seconds and loads it. If you have unsaved edits when someone else saves, you choose: load theirs, or keep yours.</li>
-<li><b>Version history.</b> Orbweave keeps recent versions (up to about thirty, thinned by time). <b>Account → Version history…</b> lists them; restoring one makes it the newest version and keeps the one you replaced.</li>
+<li><b>Version history.</b> Orbweave keeps recent versions (up to about thirty, thinned by time). <b>Admin page → Versions</b> lists them; restoring one makes it the newest version and keeps the one you replaced.</li>
 <li><b>Size.</b> A workspace can be up to about 4.5 MB of data, which is many thousands of entries. <b>Pictures are not supported in the web edition yet</b>; pictures on entries are ignored.</li>
 <li><b>Undo and redo:</b> <kbd>Ctrl/⌘</kbd>+<kbd>Z</kbd> and <kbd>Ctrl/⌘</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> (or <kbd>Ctrl/⌘</kbd>+<kbd>Y</kbd>) in this page.</li>
 <li><b>Settings are different:</b> changes in Settings wait for <b>Save changes</b> and can be reverted as a whole.</li>
@@ -377,7 +419,11 @@ const DOCS=[
 <tr><td><b>Category</b></td><td>what kind of thing an entry is; sets its colour, shape and extra fields.</td></tr>
 <tr><td><b>Connection</b></td><td>a link between two entries, with a type, details and a note.</td></tr>
 <tr><td><b>Connection type</b></td><td>the words that join entries (“works with”, “sends data to”), with or without a direction.</td></tr>
-<tr><td><b>View</b></td><td>a saved choice of what to show.</td></tr>
+<tr><td><b>Filter</b></td><td>a saved choice of what to show or hide.</td></tr>
+<tr><td><b>Stakeholder</b></td><td>someone who needs something from the architecture.</td></tr>
+<tr><td><b>Concern</b></td><td>something a stakeholder cares about.</td></tr>
+<tr><td><b>Viewpoint</b></td><td>a reusable recipe for looking at the architecture for a kind of stakeholder: what to show and what to leave out.</td></tr>
+<tr><td><b>View</b></td><td>a viewpoint applied to this workspace, answering chosen concerns.</td></tr>
 <tr><td><b>Enterprise mode</b></td><td>the ArchiMate-aware mode of a file.</td></tr>
 <tr><td><b>ArchiMate</b></td><td>an open standard language for describing enterprise architecture, maintained by The Open Group. Orbweave uses version ${'3.2'}.</td></tr>
 <tr><td><b>Element</b></td><td>an ArchiMate building block (Application Component, Business Process, Node…).</td></tr>

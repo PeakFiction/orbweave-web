@@ -12,7 +12,7 @@ let tourStash=null,tourStep=0,tourTimer=0,tourFirst=false,tourResolve=null,tourN
 async function enterPractice(mode){
   if(store.file)await flushNowAsync();
   clearTimeout(commitT);clearTimeout(persistT);
-  tourStash={eaCfg,types,relations,lenses,choices,entries,hidden:new Set(hidden),hiddenDom:new Set(hiddenDom),relOff:new Set(relOff),onlyStarred,viewMinImp,viewTags:viewTags.slice(),activeLens,
+  tourStash={eaCfg,types,relations,lenses,stakeholders,concerns,viewpoints,views,activeArch,archScope,choices,entries,hidden:new Set(hidden),hiddenDom:new Set(hiddenDom),relOff:new Set(relOff),onlyStarred,viewMinImp,viewTags:viewTags.slice(),activeLens,
     focusId,editing,hist:hist.slice(),hi,viewMode,lastType,lastDomain,lastRelSel,undoStack,redoStack,lastSnap,cam:{x:cam.x,y:cam.y,k:cam.k},ix:Object.assign({},ix)};
   tourStatus=$('#status').textContent;
   practice=true;
@@ -28,7 +28,7 @@ async function enterPractice(mode){
 function leavePractice(){
   const s=tourStash;practice=false;tourStash=null;
   clearTimeout(commitT);clearTimeout(persistT);
-  eaCfg=s.eaCfg;types=s.types;relations=s.relations;lenses=s.lenses;choices=s.choices;entries=s.entries;
+  eaCfg=s.eaCfg;types=s.types;relations=s.relations;lenses=s.lenses;stakeholders=s.stakeholders;concerns=s.concerns;viewpoints=s.viewpoints;views=s.views;activeArch=s.activeArch;archScope=s.archScope;choices=s.choices;entries=s.entries;
   hidden.clear();s.hidden.forEach(x=>hidden.add(x));hiddenDom.clear();s.hiddenDom.forEach(x=>hiddenDom.add(x));relOff.clear();s.relOff.forEach(x=>relOff.add(x));
   onlyStarred=s.onlyStarred;viewMinImp=s.viewMinImp;viewTags=s.viewTags;activeLens=s.activeLens;
   hist=s.hist;hi=s.hi;lastType=s.lastType;lastDomain=s.lastDomain;lastRelSel=s.lastRelSel;undoStack=s.undoStack;redoStack=s.redoStack;lastSnap=s.lastSnap;
@@ -69,7 +69,7 @@ classic:[
    expect:()=>!!overlay,done:'The whole chain is lit up. Esc clears it.'},
   {title:'That’s enough to start',place:'center',last:true,
    enter(){clearOverlay();unfocus();setView('map');},
-   body:'Also worth knowing: <b>Index</b> (top, or press I) is an A–Z table with filters and CSV export; <b>views</b> (left) save ways of looking; your changes are saved by themselves (for editors, they are sent to an admin for review). The <b>?</b> button opens the full documentation, and Settings → Tutorial replays this tour. Finish returns you to your own map, exactly as you left it.'}
+   body:'Also worth knowing: <b>Index</b> (top, or press I) is an A–Z table with filters and CSV export; <b>filters</b> (left) save ways of narrowing the map; your changes are saved by themselves (for editors, they are sent to an admin for review). The <b>?</b> button opens the full documentation, and Settings → Tutorial replays this tour. Finish returns you to your own map, exactly as you left it.'}
 ],
 /* Enterprise: the ArchiMate diagram. Seven steps. */
 enterprise:[

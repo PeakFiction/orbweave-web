@@ -17,6 +17,7 @@ function setView(v){
 $('#seg').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b)setView(b.dataset.v);});
 function openIndexWith(q){ix.q=q;ix.tab='entries';setView('index');}
 function ixPass(e){
+  if(archScope&&!archScope(e))return false;
   if(ix.type){if(ix.type==='_nocat'){if(e.type!=='')return false;}else if(e.type!==ix.type)return false;}
   if(eaCfg.on&&ix.dom&&(e.domain||'_none')!==ix.dom)return false;
   const ep=eaPass(e);if(ep!==undefined)return ep;
@@ -32,7 +33,7 @@ function ixPass(e){
 function renderIndex(){
   const el=$('#index');
   if(!eaCfg.on&&(ix.tab==='check'||ix.tab==='matrix'))ix.tab='entries';
-  const tabs=`<div class="tabs"><button class="tab ${ix.tab==='entries'?'on':''}" data-tab="entries">Entries (${entries.length})</button><button class="tab ${ix.tab==='links'?'on':''}" data-tab="links">Connections (${entries.reduce((n,e)=>n+e.links.length,0)})</button>${eaIndexTabs()}</div>`;
+  const tabs=`<div class="tabs"><button class="tab ${ix.tab==='entries'?'on':''}" data-tab="entries">Entries (${entries.length})</button><button class="tab ${ix.tab==='links'?'on':''}" data-tab="links">Connections (${entries.reduce((n,e)=>n+e.links.length,0)})</button>${eaIndexTabs()}${archIndexTab()}</div>`;
   let bar='';
   if(ix.tab==='entries'){
     bar=`<div class="bar"><input id="ix-q" placeholder="Filter the list… (also #tag, type:person)" value="${esc(ix.q)}" autocomplete="off">
@@ -40,7 +41,7 @@ function renderIndex(){
       ${types.map(t=>`<button class="pillf ${ix.type===t.id?'on':''}" data-ixtype="${esc(t.id)}" style="${ix.type===t.id?`border-color:${t.color}`:''}">${esc(t.name)}</button>`).join('')}${eaCfg.on&&entries.some(e=>e.type==='')?`<button class="pillf ${ix.type==='_nocat'?'on':''}" data-ixtype="_nocat">No category</button>`:''}</div>
       <div class="bar" style="padding-top:0">${ixFilters().map(([k,n])=>`<button class="pillf ${ix.filter===k?'on':''}" data-ixf="${k}">${n}</button>`).join('')}
       <span style="margin-left:auto">${eaCfg.on?'<button class="btn sm" data-eaact2="import">Import ArchiMate XML</button> <button class="btn sm" data-eaact2="export">Export ArchiMate XML</button> ':''}<button class="btn sm" data-ixexp="entries">Export CSV</button></span></div>`;
-  }else if(ix.tab==='check'||ix.tab==='matrix'){
+  }else if(ix.tab==='check'||ix.tab==='matrix'||ix.tab==='coverage'){
     bar='';
   }else{
     bar=`<div class="bar"><select id="ix-rel" class="f" style="max-width:260px"><option value="">All connection types</option>${relations.map(r=>`<option value="${esc(r.id)}" ${ix.rel===r.id?'selected':''}>${esc(r.name)}</option>`).join('')}</select>
@@ -51,11 +52,12 @@ function renderIndex(){
 }
 function renderIndexBody(){
   const body=$('#ix-body');if(!body)return;
+  if(ix.tab==='coverage'){body.innerHTML=`<div style="padding:6px 8px">${archCoverageHTML()}</div>`;return;}
   if(ix.tab==='check'){body.innerHTML=eaCheckHTML();return;}
   if(ix.tab==='matrix'){body.innerHTML=eaMatrixHTML();return;}
   if(ix.tab==='links'){
     const rows=[];
-    for(const e of entries)for(const l of e.links){if(ix.rel&&l.rel!==ix.rel)continue;rows.push({e,l,o:byId.get(l.to),r:R(l.rel)});}
+    for(const e of entries)for(const l of e.links){if(ix.rel&&l.rel!==ix.rel)continue;if(archScope&&!(archScope(e)&&byId.get(l.to)&&archScope(byId.get(l.to))))continue;rows.push({e,l,o:byId.get(l.to),r:R(l.rel)});}
     rows.sort((a,b)=>label(a.e).localeCompare(label(b.e)));
     const cols=linkColumns();
     body.innerHTML=rows.length?`<table class="ix"><thead><tr><th>From</th><th>Connection</th><th>To</th>${cols.map(c=>`<th>${esc(c)}</th>`).join('')}<th>Note</th></tr></thead><tbody>${rows.map(({e,l,o,r})=>`<tr class="r" data-id="${e.id}"><td class="nmc"><i class="dot" style="--c:${nodeColor(e)}"></i> ${esc(label(e))}</td><td style="color:${r.color}">${esc(r.name)}</td><td class="nmc"><a class="ref" data-go="${o.id}" style="--c:${nodeColor(o)}"><i class="dot" style="--c:${nodeColor(o)}"></i> ${esc(label(o))}</a></td>${cols.map(c=>`<td>${esc(linkCell(l,r,c))}</td>`).join('')}<td class="muted">${esc(l.note)}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">No connections yet. Open an entry, press edit, and add one under Connections.</div>';
@@ -163,7 +165,7 @@ function swatchesHTML(cur,attr){
   return `<div class="swatches">${PALETTE.map(c=>`<button class="sw ${c.toLowerCase()===cur.toLowerCase()?'on':''}" ${attr}="${c}" style="--c:${c}" aria-label="${c}"></button>`).join('')}<input type="color" value="${cur}" data-pick="${attr}" title="Any colour"></div>`;
 }
 function refreshAfterSchema(){renderHud();if(focusId||focusLinkId)renderPanel();if(viewMode==='index')renderIndex();need=true;commit();}
-const SETTINGS_TABS=[['types','Categories'],['rels','Connections'],['views','Views'],['ea','Enterprise'],['data','Workspace'],['help','Tutorial & help']];
+const SETTINGS_TABS=[['types','Categories'],['rels','Connections'],['views','Filters'],['arch','Viewpoints'],['ea','Enterprise'],['data','Workspace'],['help','Tutorial & help']];
 function relPreview(r){
   const a='<b>Maya</b>',b='<b>Calculus</b>';
   return r.sym?`${a} ${esc(r.name)} ${b}, and the same read from either side.`:`${a} ${esc(r.name)} ${b}. Seen from ${b}: “${b} ${esc(invName(r))} ${a}”.`;
@@ -236,13 +238,13 @@ function renderSettings(){
   }else if(SET.tab==='views'){
     const v=lenses.find(x=>x.id===SET.selView);
     const side=`<div class="side" id="set-side">${lenses.map(x=>`<button class="lchip ${v&&x.id===v.id?'on':''}" data-selview="${esc(x.id)}">${esc(x.name)}${activeLens===x.id?'<span class="tagmini">showing</span>':''}</button>`).join('')}
-      <button class="btn sm" style="margin:10px 8px" data-newview="1">＋ New view</button>
-      <div class="muted small" style="margin:10px 8px">“Everything” and “Starred only” are built in. A view remembers which categories, connection types and entries to show. Switch views from the list on the left of the map.</div></div>`;
+      <button class="btn sm" style="margin:10px 8px" data-newview="1">＋ New filter</button>
+      <div class="muted small" style="margin:10px 8px">“Everything” and “Starred only” are built in. A filter remembers which categories, connection types and entries to show. Switch filters from the list on the left of the map.</div></div>`;
     if(!v){
-      body=`<div class="mb">${side}<div class="scroll"><div class="empty">No views of your own yet.<br><br>A view is a saved way of looking at your map, such as “Only people” or “Only high priority”. Make one with “New view”, or set the filters on the map first and press ＋ next to Views.</div></div></div>`;
+      body=`<div class="mb">${side}<div class="scroll"><div class="empty">No filters of your own yet.<br><br>A filter is a saved way of narrowing your map, such as “Only people” or “Only high priority”. Make one with “New filter”, or set the filters on the map first and press ＋ next to Filters.<br><br>To look at the architecture for a particular group of stakeholders, use a <b>view</b> instead (Viewpoints tab).</div></div></div>`;
     }else{
       const ck=(id,attr,checked,text,color)=>`<label class="chk"><input type="checkbox" id="${id}" ${attr} ${checked?'checked':''}> ${color?`<i class="dot" style="--c:${color}"></i>`:''}${text}</label>`;
-      body=`<div class="mb">${side}<div class="scroll"><label class="l" style="margin-top:6px">View name</label><input class="f" id="v-name" value="${esc(v.name)}" autocomplete="off">
+      body=`<div class="mb">${side}<div class="scroll"><label class="l" style="margin-top:6px">Filter name</label><input class="f" id="v-name" value="${esc(v.name)}" autocomplete="off">
       ${eaCfg.on?`<label class="l">Domains to show</label>
       <div class="opts vlist">${EA.DOMAINS.map(([k,n,c])=>ck('vd-'+k,`data-vdom="${k}"`,!(v.hiddenDomains||[]).includes(k),esc(n),c)).join('')}${ck('vd-none','data-vdom="_none"',!(v.hiddenDomains||[]).includes('_none'),'No domain','#a8b3cf')}</div>`:''}
       <label class="l">Categories to show</label>
@@ -253,8 +255,10 @@ function renderSettings(){
       <div class="opts">${ck('v-star','data-vstar="1"',v.starred,'Only starred entries')}</div>
       <div class="two"><div><label class="l" for="v-imp">Importance at least</label><select class="f" id="v-imp">${IMPORTANCE.map((n,i)=>`<option value="${i}" ${v.minImp===i?'selected':''}>${n}</option>`).join('')}</select></div>
       <div><label class="l" for="v-tags">Only entries tagged <span class="muted" style="text-transform:none;letter-spacing:0">(comma separated)</span></label><input class="f" id="v-tags" value="${esc(v.tags.join(', '))}" placeholder="any tag" autocomplete="off"></div></div>
-      <div class="pfoot"><button class="btn primary" data-vshow="1">Show this view now</button><button class="btn ghost" data-vdel="1">Delete this view…</button></div></div></div>`;
+      <div class="pfoot"><button class="btn primary" data-vshow="1">Show this filter now</button><button class="btn ghost" data-vdel="1">Delete this filter…</button></div></div></div>`;
     }
+  }else if(SET.tab==='arch'){
+    body=archSettingsHTML();
   }else if(SET.tab==='ea'){
     body=eaSettingsHTML();
   }else if(SET.tab==='data'){
@@ -404,11 +408,11 @@ $('#modal').addEventListener('click',ev=>{
     relations=relations.filter(x=>x.id!==rl.id);relById=new Map(relations.map(x=>[x.id,x]));relOff.delete(rl.id);
     SET.selRel=relations[0].id;derive();renderSettings();refreshAfterSchema();return;
   }
-  /* views */
-  if(q('[data-newview]')){const v=normLens({name:'New view'});lenses.push(v);SET.selView=v.id;commit();renderHud();renderSettings();setTimeout(()=>{const f=$('#v-name');if(f){f.focus();f.select();}},40);return;}
+  /* filters */
+  if(q('[data-newview]')){const v=normLens({name:'New filter'});lenses.push(v);SET.selView=v.id;commit();renderHud();renderSettings();setTimeout(()=>{const f=$('#v-name');if(f){f.focus();f.select();}},40);return;}
   if(q('[data-vshow]')&&vw){applyLens(vw);closeModal();return;}
   if(q('[data-vdel]')&&vw){
-    if(!confirm(`Delete the view “${vw.name}”? Your entries are not affected.`))return;
+    if(!confirm(`Delete the filter “${vw.name}”? Your entries are not affected.`))return;
     lenses=lenses.filter(x=>x.id!==vw.id);if(activeLens===vw.id)applyLens(BUILTIN_LENSES[0],{fit:false});
     SET.selView=lenses[0]?lenses[0].id:null;commit();renderHud();renderSettings();return;
   }

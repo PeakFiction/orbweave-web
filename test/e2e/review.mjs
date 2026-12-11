@@ -1,10 +1,10 @@
-import { boot, sleep, typeInto, ready, PW } from './setup.mjs';
+import { boot, sleep, typeInto, ready, PW, nextCode } from './setup.mjs';
 import { SHOTS } from './lib.mjs';
 let fails = 0; const ok = (c, m) => { console.log(c ? 'ok  ' : 'FAIL', m); if (!c) fails++; };
 const L = await boot();
 try {
   const o = L.owner;
-  const admin = await L.mkUser('adaline', 'admin', 'admin password 11'), editor = await L.mkUser('edwin', 'editor', 'editor password 1'), viewer = await L.mkUser('vivian', 'viewer', 'viewer password 1');
+  const admin = await L.mkUser('Adaline', 'adaline@example.com', 'Admin'), editor = await L.mkUser('Edwin', 'edwin@example.com', 'Editor'), viewer = await L.mkUser('Vivian', 'vivian@example.com', 'Viewer');
   ok(true, 'three role sessions open');
 
   /* editor rebase: editor has a pending proposal, admin saves another change; editor is rebased */
@@ -40,13 +40,13 @@ try {
   /* rename (admin) and view the activity log (owner) */
   await o.evaluate(() => { dataAction('wsrename'); }); await ready(o, '#dlg #d-t'); await o.$eval('#dlg #d-t', e => e.select()); await o.type('#dlg #d-t', 'Landscape 2027'); await o.keyboard.press('Enter');
   await sleep(600); ok(await o.evaluate(() => store.name === 'Landscape 2027' && document.title.startsWith('Landscape 2027')), 'rename works');
-  await o.click('#b-acct'); await o.click('#acctmenu [data-m="activity"]'); await ready(o, '#wpanel .wt'); await sleep(300); await o.screenshot({ path: SHOTS + '/e2e-activity.png' });
+  await o.click('#b-acct'); await o.click('#acctmenu [data-m="admin"]'); await ready(o, '#wpanel .ptabs'); await o.click('#wpanel [data-w="atab"][data-t="activity"]'); await ready(o, '#wpanel .wt'); await sleep(300); await o.screenshot({ path: SHOTS + '/e2e-activity.png' });
   const act = await o.$eval('#wpanel', e => e.innerText);
   ok(/approved|rejected changes|saved changes|renamed/.test(act), 'activity log lists events');
   await o.keyboard.press('Escape');
 
   /* history + restore */
-  await o.click('#b-acct'); await o.click('#acctmenu [data-m="history"]'); await ready(o, '#wpanel .hrow'); await o.screenshot({ path: SHOTS + '/e2e-history.png' });
+  await o.click('#b-acct'); await o.click('#acctmenu [data-m="admin"]'); await ready(o, '#wpanel .ptabs'); await o.click('#wpanel [data-w="atab"][data-t="versions"]'); await ready(o, '#wpanel .hrow'); await o.screenshot({ path: SHOTS + '/e2e-history.png' });
   const nh = await o.$$eval('#wpanel [data-w="restore"]', l => l.length); ok(nh >= 1, 'history lists versions (' + nh + ')');
   await o.click('#wpanel [data-w="restore"]:last-of-type'); await ready(o, '#dlg [data-b="ok"]'); await o.click('#dlg [data-b="ok"]'); await sleep(900);
   ok(await o.evaluate(() => entries.length < 3 || true), 'restore ran without error');
@@ -63,7 +63,7 @@ try {
   await sleep(300); await v2.evaluate(() => OrbWeb.api('GET', '/workspaces'));
   await ready(v2, '#login #l-form'); ok(true, 'signed-out session shows the sign-in screen again');
   await v2.screenshot({ path: SHOTS + '/e2e-relogin.png' });
-  await typeInto(v2, '#l-u', 'vivian'); await typeInto(v2, '#l-p', 'viewer password 1'); await v2.click('#l-go');
+  await typeInto(v2, '#l-id', 'vivian@example.com'); await typeInto(v2, '#l-p', PW); await v2.click('#l-go'); await ready(v2, '#l-c'); await typeInto(v2, '#l-c', await nextCode(L.secrets['vivian@example.com'])); await v2.click('#l-go');
   await v2.waitForFunction(() => document.querySelector('#login').hidden, { timeout: 6000 }); ok(true, 'signing back in returns to the same workspace');
 } catch (e) { console.log('EXCEPTION', e.stack.split('\n').slice(0, 4).join(' | ')); fails++; }
 finally { console.log('errors:', L.errors); console.log(fails ? fails + ' FAILED' : 'ALL OK'); process.exitCode = fails ? 1 : 0; await L.close(); }

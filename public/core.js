@@ -25,6 +25,8 @@ function ago(ts){
 
 /* ---------------- state ---------------- */
 let types=[],relations=[],lenses=[],entries=[];
+let stakeholders=[],concerns=[],viewpoints=[],views=[]; /* architecture views (archlib.js); `lenses` are the Filters */
+let activeArch=null,archScope=null; /* the architecture view being shown, and its test for "is this entry in it" */
 let eaCfg=EA.normCfg();   // enterprise-architecture settings saved in the file (see ea.js)
 let byId=new Map(),typeById=new Map(),relById=new Map();
 let focusId=null,hoverId=null,editing=false,searchHL=null,overlay=null,viewMode='map';
@@ -178,6 +180,10 @@ function loadData(d){
   relations=rawRels.map(normRel);
   if(!relations.some(r=>r.id==='related'))relations.unshift(normRel(BASE_REL));
   lenses=Array.isArray(d.lenses)?d.lenses.filter(l=>l&&l.name).map(normLens):[];
+  const okList=(a,f)=>Array.isArray(a)?a.filter(x=>x&&typeof x==='object').map(x=>f(x)):[];
+  stakeholders=okList(d.stakeholders,ARCH.normStakeholder);concerns=okList(d.concerns,ARCH.normConcern);
+  viewpoints=okList(d.viewpoints,ARCH.normViewpoint);views=okList(d.views,ARCH.normView);
+  activeArch=null;archScope=null;
   const raw=Array.isArray(d.entries)?d.entries:[];
   entries=raw.map(mk);
   choices=normChoices(d.choices);
@@ -195,7 +201,12 @@ const ser=e=>({id:e.id,type:e.type,name:e.name,full:e.full,aliases:e.aliases,sum
   tags:e.tags,custom:e.custom,links:e.links,image:e.image,noauto:e.noauto,pinned:e.pinned,starred:e.starred,
   owner:e.owner||undefined,domain:e.domain||undefined,eaEl:e.eaEl||undefined,plateau:e.plateau||undefined,adm:e.adm||undefined,xid:e.xid,
   x:Math.round(eaSavedPos(e,'x'))||0,y:Math.round(eaSavedPos(e,'y'))||0,created:e.created,updated:e.updated});
-function serialize(){return {app:'orbweave',v:1,savedAt:new Date().toISOString(),types,relations,lenses,choices,ea:eaCfg,entries:entries.map(ser)};}
+function serialize(){
+  const o={app:'orbweave',v:1,savedAt:new Date().toISOString(),types,relations,lenses,choices,ea:eaCfg,entries:entries.map(ser)};
+  /* only written when used, so a workspace that never uses architecture views saves exactly as before */
+  if(stakeholders.length)o.stakeholders=stakeholders;if(concerns.length)o.concerns=concerns;if(viewpoints.length)o.viewpoints=viewpoints;if(views.length)o.views=views;
+  return o;
+}
 
 
 /* ---------------- adding categories and connection types ---------------- */
@@ -293,7 +304,7 @@ function derive(){
 const relVisible=x=>x.kind==='mention'?!relOff.has('_mention'):!relOff.has(x.rel);
 const domShown=e=>!eaCfg.on||!hiddenDom.size||!hiddenDom.has(e.domain||'_none');
 function recomputeVis(){
-  for(const e of entries){e.vis=!hidden.has(e.type)&&domShown(e)&&(e.id===focusId||(linkEnds&&linkEnds.includes(e.id))||((!onlyStarred||e.starred)&&e.importance>=viewMinImp&&(!viewTags.length||e.tags.some(t=>viewTags.includes(t.toLowerCase())))));e.visDeg=0;}
+  for(const e of entries){e.vis=!hidden.has(e.type)&&domShown(e)&&(!archScope||archScope(e))&&(e.id===focusId||(linkEnds&&linkEnds.includes(e.id))||((!onlyStarred||e.starred)&&e.importance>=viewMinImp&&(!viewTags.length||e.tags.some(t=>viewTags.includes(t.toLowerCase())))));e.visDeg=0;}
   for(const x of derived.edges){
     const A=byId.get(x.a),B=byId.get(x.b);
     x.vis=A.vis&&B.vis&&relVisible(x);

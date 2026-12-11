@@ -14,7 +14,7 @@ try {
     entries.forEach(touch); derive(); commit();
   });
   await save(o);
-  const admin = await L.mkUser('adaline', 'admin', 'admin password 11'), editor = await L.mkUser('edwin', 'editor', 'editor password 1');
+  const admin = await L.mkUser('Adaline', 'adaline@example.com', 'Admin'), editor = await L.mkUser('Edwin', 'edwin@example.com', 'Editor');
   /* the editor: reverse a not-allowed connection, put the unsorted note in a domain, rename one, add one with a connection, delete one */
   await editor.evaluate(() => {
     const by = n => entries.find(x => x.name === n);

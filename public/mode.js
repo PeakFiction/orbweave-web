@@ -104,7 +104,7 @@ function askMode(){
           <canvas id="pv-classic" aria-hidden="true"></canvas>
           <b class="mpt">Classic</b>
           <span class="mpd">Map anything you want to understand: people, ideas, projects, tools, and how they connect. A free-floating map you arrange and explore.</span>
-          <ul><li>Start empty and make your own categories</li><li>Drag, zoom, follow what moves</li><li>Views, search, an A–Z index</li></ul>
+          <ul><li>Start empty and make your own categories</li><li>Drag, zoom, follow what moves</li><li>Filters, search, an A–Z index</li></ul>
           <span class="btn primary mpgo">Start with Classic</span>
         </button>
         <button class="mpcard" data-mode="enterprise" type="button">

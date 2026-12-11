@@ -2,7 +2,7 @@ import { boot, sleep } from './setup.mjs';
 let fails = 0; const ok = (c, m) => { console.log(c ? 'ok  ' : 'FAIL', m); if (!c) fails++; };
 const L = await boot();
 try {
-  const editor = await L.mkUser('edwin', 'editor', 'editor password 1');
+  const editor = await L.mkUser('Edwin', 'edwin@example.com', 'Editor');
   const statuses = []; editor.on('response', r => { if (r.url().includes('/api/') && r.status() >= 400) statuses.push(r.status() + ' ' + r.request().method() + ' ' + r.url().split('/api')[1]); });
   const steps = {
     'relation ea.rev': () => { const r = relations.find(x => x.ea); if (r) r.ea.rev = !r.ea.rev; return !!r; },

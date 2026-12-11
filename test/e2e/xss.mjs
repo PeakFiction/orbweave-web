@@ -12,7 +12,7 @@ try {
   }, P);
   await o.keyboard.down('Control'); await o.keyboard.press('s'); await o.keyboard.up('Control');
   await o.waitForFunction(() => /^Saved/.test(document.querySelector('#status').textContent), { timeout: 6000 });
-  const viewer = await L.mkUser('vivian', 'viewer', 'viewer password 1'); await sleep(500);
+  const viewer = await L.mkUser('Vivian', 'vivian@example.com', 'Viewer'); await sleep(500);
   ok(await viewer.evaluate(() => !entries.some(e => (e.urls || []).some(u => /^javascript:/i.test(u.url)))), 'javascript: link was removed by the server');
   // exercise the surfaces that render entry text: panel, index, search, hover tooltip, settings, review
   await viewer.evaluate(() => { const e = entries[3]; focus(e.id); });
@@ -27,7 +27,7 @@ try {
   ok(g.body, 'the payload is shown as plain text');
   await viewer.screenshot({ path: SHOTS + '/e2e-xss.png' });
   // review panel with hostile op names (editor proposes)
-  const editor = await L.mkUser('edwin', 'editor', 'editor password 1');
+  const editor = await L.mkUser('Edwin', 'edwin@example.com', 'Editor');
   await editor.evaluate(P => { addEntry({ name: P[0], domain: 'data', desc: P[1] }, { focus: false }); const e = entries.find(x => x.name === 'Core Banking'); e.desc = P[2]; commit(); }, P);
   await editor.waitForFunction(() => /Sent for review/.test(document.querySelector('#status').textContent), { timeout: 6000 });
   await sleep(300);

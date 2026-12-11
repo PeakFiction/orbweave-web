@@ -26,7 +26,7 @@ function afterRestore(){
   renderHud();if(viewMode==='index')renderIndex();reheat(.1);
 }
 
-/* ---------------- HUD: categories, views, connection types ---------------- */
+/* ---------------- HUD: categories, filters, connection types ---------------- */
 const BUILTIN_LENSES=[
   {id:'all',name:'Everything'},
   {id:'star',name:'Starred only',starred:true}
@@ -43,7 +43,7 @@ function applyLens(l,{fit=true}={}){
   onlyStarred=!!l.starred;viewMinImp=l.minImp||0;viewTags=(l.tags||[]).slice();
   activeLens=l.id;clearOverlay();recomputeVis();renderHud();reheat(.3);if(fit)fitAll();
 }
-const isFiltered=()=>hidden.size>0||(eaCfg.on&&hiddenDom.size>0)||relOff.size>0||onlyStarred||viewMinImp>0||viewTags.length>0;
+const isFiltered=()=>!!archScope||hidden.size>0||(eaCfg.on&&hiddenDom.size>0)||relOff.size>0||onlyStarred||viewMinImp>0||viewTags.length>0;
 function lensFromCurrent(name){
   return normLens({id:uid('v'),name,hiddenTypes:[...hidden],hiddenRels:[...relOff].filter(r=>r!=='_mention'),mentions:!relOff.has('_mention'),starred:onlyStarred,minImp:viewMinImp,tags:viewTags,hiddenDomains:eaCfg.on?[...hiddenDom]:[]});
 }
@@ -73,16 +73,17 @@ function renderHud(){
   $('#h-types').innerHTML=`<div class="hh"><span>Categories</span><button class="x" data-hud="cats" title="Add or edit categories" style="min-width:22px;height:22px;font-size:12px">✎</button></div>`+
     (types.length?hudTypes():
     `<div class="muted" style="padding:2px 8px 6px;font-size:12px">None yet. Add one when you add your first entry, or <button class="lnk" data-hud="cats">create one now</button>.</div>`);
-  $('#h-lens').innerHTML=`<div class="hh"><span>Views</span><button class="x" data-hud="newview" title="Save the current filters as a new view" style="min-width:22px;height:22px;font-size:14px">＋</button></div>`+
-    allViews().map(l=>`<button class="lchip ${activeLens===l.id?'on':''}" data-lens="${esc(l.id)}">${esc(l.name)}${lenses.includes(l)?`<span class="x2" data-lensedit="${esc(l.id)}" title="Edit this view">✎</span>`:''}</button>`).join('');
+  $('#h-lens').innerHTML=`<div class="hh"><span>Filters</span><button class="x" data-hud="newview" title="Save the current filters as a new saved filter" style="min-width:22px;height:22px;font-size:14px">＋</button></div>`+
+    allViews().map(l=>`<button class="lchip ${activeLens===l.id?'on':''}" data-lens="${esc(l.id)}">${esc(l.name)}${lenses.includes(l)?`<span class="x2" data-lensedit="${esc(l.id)}" title="Edit this filter">✎</span>`:''}</button>`).join('')+`<button class="lnk arlnk" data-hud="arch">Viewpoints and views…</button>`;
   const rc=new Map();for(const x of derived.edges)rc.set(x.rel,(rc.get(x.rel)||0)+1);
   const rows=relations.filter(r=>rc.get(r.id)).map(r=>`<button class="rchip ${relOff.has(r.id)?'off':''}" data-r="${esc(r.id)}" style="--c:${r.color}"><i></i>${esc(r.name)}<span class="n">${rc.get(r.id)}</span></button>`);
   if(rc.get('_mention'))rows.push(`<button class="rchip ${relOff.has('_mention')?'off':''}" data-r="_mention" style="--c:#afbeeb"><i></i>mentioned in text<span class="n">${rc.get('_mention')}</span></button>`);
   $('#h-rellist').innerHTML=rows.join('')||'<div class="muted" style="padding:4px 8px;font-size:12px">No connections yet.</div>';
   eaApplyMode();
   updateWelcome();
+  if(typeof renderArchBar==='function')renderArchBar();
 }
-$('#counts').addEventListener('click',ev=>{if(ev.target.closest('[data-hud="unfilter"]'))applyLens(BUILTIN_LENSES[0]);});
+$('#counts').addEventListener('click',ev=>{if(ev.target.closest('[data-hud="unfilter"]')){if(archScope){activeArch=null;archScope=null;}applyLens(BUILTIN_LENSES[0]);if(viewMode==='index')renderIndex();}});
 $('#h-doms').addEventListener('click',ev=>{
   const b=ev.target.closest('[data-dk]');if(!b)return;
   const k=b.dataset.dk;hiddenDom.has(k)?hiddenDom.delete(k):hiddenDom.add(k);activeLens=null;recomputeVis();renderHud();reheat(.3);
@@ -93,8 +94,9 @@ $('#h-types').addEventListener('click',ev=>{
   const k=b.dataset.k;hidden.has(k)?hidden.delete(k):hidden.add(k);activeLens=null;recomputeVis();renderHud();reheat(.3);
 });
 $('#h-lens').addEventListener('click',ev=>{
+  if(ev.target.closest('[data-hud="arch"]')){openSettings('arch');return;}
   if(ev.target.closest('[data-hud="newview"]')){
-    const l=lensFromCurrent('New view');lenses.push(l);activeLens=l.id;commit();renderHud();
+    const l=lensFromCurrent('New filter');lenses.push(l);activeLens=l.id;commit();renderHud();
     openSettings('views',{selectView:l.id,focusName:true});return;
   }
   const ed=ev.target.closest('[data-lensedit]');

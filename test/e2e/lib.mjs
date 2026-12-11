@@ -3,6 +3,7 @@
      CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run test:e2e
    They start the local test server (in-memory data) and drive real browser windows for every role. */
 import { startDev } from '../dev-server.mjs';
+import { Mailbox, codeAt } from '../helpers.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,9 +22,10 @@ export async function launch() {
     const { port } = await blobs.start(); const u = 'http://localhost:' + port;
     store = await createBlobStore('orbweave', { siteID: 'site', token: 'tok', edgeURL: u, uncachedEdgeURL: u });
   }
-  const dev = await startDev(store ? { store } : {});
+  const mail = new Mailbox();   // every email the site would send; the tests read codes and links from here
+  const dev = await startDev({ ...(store ? { store } : {}), mailer: mail.mailer });
   const browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox', '--disable-gpu', '--window-size=1400,900'], defaultViewport: { width: 1400, height: 900 } });
-  return { dev, browser, base: 'http://127.0.0.1:' + dev.port, async close() { await browser.close(); await dev.close(); if (blobs) { await blobs.stop(); fs.rmSync(blobsDir, { recursive: true, force: true }); } if (process.env.KEEP_SHOTS) console.log('screenshots:', SHOTS); else fs.rmSync(SHOTS, { recursive: true, force: true }); } };
+  return { dev, mail, browser, base: 'http://127.0.0.1:' + dev.port, async close() { await browser.close(); await dev.close(); if (blobs) { await blobs.stop(); fs.rmSync(blobsDir, { recursive: true, force: true }); } if (process.env.KEEP_SHOTS) console.log('screenshots:', SHOTS); else fs.rmSync(SHOTS, { recursive: true, force: true }); } };
 }
 export async function newPage(browser, base, errors) {
   const ctx = await browser.createBrowserContext(); const page = await ctx.newPage();
@@ -34,3 +36,5 @@ export async function newPage(browser, base, errors) {
 }
 export const typeInto = async (page, sel, text) => { await page.click(sel, { clickCount: 3 }); await page.type(sel, text); };
 export async function ready(page, sel, t = 8000) { await page.waitForSelector(sel, { visible: true, timeout: t }); }
+
+export { codeAt };

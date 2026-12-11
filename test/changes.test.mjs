@@ -120,4 +120,45 @@ t('view: hostile input (odd links, missing names) does not throw', () => {
   const a = lm(), b = clone(a); b.entries[0].links.push(null, { id: 5 }, { to: 'zz' }, { id: 'Lx', to: 'nope', rel: 'r1' }); b.entries[1].name = undefined;
   const ops = diffModel(a, b); buildView(a, applyOps(a, ops).model, ops); statsOf(ops);
 });
+
+/* ---- viewpoints release: optional lists, new kinds, the Filters rename ---- */
+const av = () => ({ ...base(), stakeholders: [{ id: 's1', name: 'CISO' }], concerns: [{ id: 'c1', name: 'Risk', stakeholders: ['s1'] }],
+  viewpoints: [{ id: 'p1', name: 'Mine', stakeholders: ['s1'], concerns: ['c1'] }], views: [{ id: 'w1', name: 'V', viewpoint: 'p1', concerns: ['c1'] }] });
+t('optional lists: old models without them validate, diff and apply', () => {
+  assert.equal(validateModel(base()), '');
+  const a = base(), b = clone(a); b.entries[0].name = 'Uno'; const ops = diffModel(a, b); assert.equal(ops.length, 1);
+  const r = applyOps(a, ops); assert.equal(r.applied.length, 1); assert.equal(r.model.stakeholders, undefined);
+});
+t('optional lists: validated when present', () => {
+  assert.equal(validateModel(av()), '');
+  const bad = av(); bad.concerns = 'x'; assert.match(validateModel(bad), /concerns list is malformed/);
+  const dup = av(); dup.views.push({ id: 'w1' }); assert.match(validateModel(dup), /share the id/);
+  const noid = av(); noid.stakeholders.push({}); assert.match(validateModel(noid), /no id/);
+});
+t('new kinds: add / edit / delete are diffed with the right kind and applied', () => {
+  const a = base(), b = av(); const ops = diffModel(a, b);
+  assert.deepEqual(ops.map(o => o.k).sort(), ['archview', 'concern', 'stakeholder', 'viewpoint']);
+  const r = applyOps(a, ops); assert.equal(r.applied.length, 4); assert.equal(r.model.views[0].viewpoint, 'p1');
+  const c = clone(b); c.concerns[0].name = 'Security risk'; c.stakeholders = [];
+  const ops2 = diffModel(b, c); assert.deepEqual(ops2.map(o => o.k + ':' + o.op).sort(), ['concern:edit', 'stakeholder:delete']);
+  assert.equal(statsOf(ops2).other, 2); assert.match(describe(ops2), /filters, viewpoints, views/);
+});
+t('new kinds: three-way merge catches a clash and keeps non-clashing edits', () => {
+  const b = av(), mine = clone(b); mine.viewpoints[0].name = 'Mine v2'; const ops = diffModel(b, mine);
+  const cur = clone(b); cur.viewpoints[0].desc = 'someone else'; assert.equal(applyOps(cur, ops).model.viewpoints[0].desc, 'someone else');
+  const cur2 = clone(b); cur2.viewpoints[0].name = 'Theirs'; assert.equal(applyOps(cur2, ops).conflicts.length, 1);
+  const cur3 = clone(b); cur3.viewpoints = []; assert.equal(applyOps(cur3, ops).conflicts.length, 1);
+});
+t('removing a stakeholder or concern removes the references to it', () => {
+  const b = av(), c = clone(b); c.stakeholders = []; c.concerns = [];
+  const r = applyOps(b, diffModel(b, c)).model;
+  assert.deepEqual(r.concerns, []); assert.deepEqual(r.viewpoints[0].stakeholders, []); assert.deepEqual(r.viewpoints[0].concerns, []); assert.deepEqual(r.views[0].concerns, []);
+});
+t('filters: kind is "filter", and a change saved with the old kind "view" still applies', () => {
+  const a = base(), b = clone(a); b.lenses.push({ id: 'f1', name: 'Only people', hiddenTypes: [] });
+  const ops = diffModel(a, b); assert.equal(ops[0].k, 'filter');
+  const old = clone(ops); old[0].k = 'view';
+  assert.equal(applyOps(a, old).model.lenses.length, 1);
+  assert.equal(applyOps(a, ops).model.lenses.length, 1);
+});
 console.log(`changes: ${n} passed`);

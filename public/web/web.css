@@ -131,3 +131,74 @@ body.role-viewer [data-act="imgpick"],body.role-viewer [data-act="imgdel"],body.
 #wpanel .rw{margin:2px 0 0 78px}
 #wpanel .wl{display:inline-block;min-width:34px;color:var(--ink3);font-size:11.5px;text-transform:uppercase;letter-spacing:.06em}
 #wpanel .wl.now{color:#ffcf99}
+
+/* ---- front door: tabs, steps, authenticator, recovery codes ---- */
+#login .lbox.wide{width:min(560px,95vw)}
+#login .lintro p{margin:0 0 8px}
+#login .steps{margin:8px 0 10px;padding-left:20px;color:var(--ink2);font-size:13.5px;line-height:1.6}
+#login .llinks{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:14px}
+#login .lnk2{background:none;border:0;padding:0;color:var(--accent);font-size:13px;text-decoration:underline;cursor:pointer}
+#login .qrbox{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin:10px 0 6px}
+#login .qr{width:176px;height:176px;background:#fff;border-radius:12px;padding:6px;flex:none}
+#login .qr svg{display:block;width:100%;height:100%}
+#login .skey{display:block;margin-top:4px;padding:7px 10px;border-radius:9px;background:rgba(255,255,255,.07);font-size:14px;letter-spacing:.06em;word-break:break-all;user-select:all}
+#login .rcodes,#wpanel .rcodes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+#login .rcodes code,#wpanel .rcodes code{padding:8px 10px;border-radius:9px;background:rgba(255,255,255,.08);text-align:center;font-size:15px;letter-spacing:.08em;user-select:all}
+#login .ack{display:flex;gap:8px;align-items:center;margin:14px 0 6px;color:var(--ink2);font-size:13.5px}
+#login .lgo:disabled{opacity:.45;cursor:not-allowed}
+
+/* ---- badges, tabs, forms inside the panels ---- */
+.rb{display:inline-block;padding:0 8px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid var(--line2);color:var(--ink2);vertical-align:middle}
+.rb.sup{color:#ffcf99;border-color:rgba(255,184,107,.55);background:rgba(255,184,107,.1)}
+#wpanel .ptabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line);margin:4px 0 6px}
+#wpanel .ptabs button{background:none;border:0;border-bottom:2px solid transparent;padding:9px 14px;color:var(--ink2);font-size:14px;cursor:pointer}
+#wpanel .ptabs button.on{color:var(--ink);border-bottom-color:var(--accent)}
+#wpanel .uform.inv{grid-template-columns:1.4fr 1fr auto}
+#wpanel .rolecard{border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:10px}
+#wpanel .rl1{display:flex;gap:12px;align-items:center;margin-bottom:8px}
+#wpanel .rl1 .f{flex:1}
+#wpanel .rl2{display:flex;gap:8px;margin-top:10px}
+#wpanel .pgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;font-size:13.5px}
+#wpanel .pgrid .need{grid-column:1 / -1;padding-top:6px;border-top:1px dashed var(--line)}
+#wpanel .chk{display:flex;gap:8px;align-items:flex-start;color:var(--ink2);cursor:pointer}
+#wpanel .chk input{margin-top:3px}
+#wpanel .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:8px 0}
+#wpanel .stats div{border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+#wpanel .stats b{display:block;font-size:24px}
+#wpanel .stats span{color:var(--ink3);font-size:12.5px}
+#wpanel .tagw{display:inline-block;padding:0 7px;border-radius:7px;background:rgba(255,184,107,.14);color:#ffcf99;font-size:11.5px}
+#wpanel .mtext{white-space:pre-wrap;word-break:break-word;margin:6px 0;padding:8px 10px;border-radius:9px;background:rgba(0,0,0,.28);font-size:12.5px;max-height:180px;overflow:auto;grid-column:1 / -1}
+#wpanel .crow .cm{grid-column:1 / -1}
+#wpanel .crow .cg2{grid-column:1 / -1;display:flex;gap:8px}
+#wpanel .btnrow{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}
+#wpanel .chip.ctx{color:var(--ink3)}
+#acctmenu .msep{padding:8px 10px 2px;color:var(--ink3);font-size:11.5px;border-top:1px solid var(--line);margin-top:6px}
+#acctmenu .msep:empty{padding:0}
+#start .rn .rb{margin-left:6px}
+@media (max-width:700px){#wpanel .uform.inv,#wpanel .pgrid,#wpanel .stats{grid-template-columns:1fr 1fr}#wpanel .uform.inv{grid-template-columns:1fr}}
+
+/* ---------------- architecture views (arch.js) ---------------- */
+#archbar{position:fixed;left:calc(50% + 150px);top:16px;display:flex;align-items:center;gap:8px;padding:5px 8px 5px 12px;border-radius:14px;z-index:6;font-size:12.5px;transition:left .38s cubic-bezier(.2,.8,.2,1);max-width:calc(50vw - 170px)}
+body.panel #archbar{left:calc(50% - 57px)}
+#archbar[hidden]{display:none}
+body.nofile #archbar{display:none!important}
+#archbar .abl{color:var(--ink3)}
+#archbar select{background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:9px;padding:4px 8px;color:var(--ink);max-width:200px;outline:0}
+#archbar .abn{color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#archbar .lnkb{border:1px solid var(--line2);background:transparent;color:var(--ink2);border-radius:9px;padding:3px 10px;font-size:12px}
+.arlnk{display:block;margin:8px 8px 2px;font-size:12px}
+.arsub{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 14px}
+.arh{margin:6px 0 8px;font-size:14px}
+.ar-intro{margin:0 0 14px;line-height:1.5}
+.arrow{display:grid;grid-template-columns:1.2fr 1fr auto;gap:6px;margin:5px 0;align-items:center}
+.arcard .arrow{grid-template-columns:1fr auto}
+.arrow input{background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:8px;padding:6px 9px;outline:0;min-width:0;color:var(--ink)}
+.arcard{border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin:8px 0}
+.archips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.arlayer{margin:8px 0}
+.arlt{font-size:12px;font-weight:600;margin-bottom:3px}
+.argrid{display:flex;flex-wrap:wrap;gap:4px 16px}
+.arels{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.arplain{color:var(--ink2);font-size:13px;line-height:1.5}
+.arg{margin:12px 8px 3px;text-transform:uppercase;letter-spacing:.04em;font-size:11px}
+#modal textarea.f{width:100%;resize:vertical;font-family:inherit}

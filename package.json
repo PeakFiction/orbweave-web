@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Orbweave web: role-based, approval-gated architecture maps on Netlify",
   "scripts": {
-    "test": "node test/changes.test.mjs && node test/diffview.test.mjs && node test/server.test.mjs && node test/function.test.mjs",
+    "test": "node test/arch.test.mjs && node test/qr.test.mjs && node test/changes.test.mjs && node test/diffview.test.mjs && node test/server.test.mjs && node test/function.test.mjs",
     "test:e2e": "node test/e2e/run.mjs",
     "dev": "netlify dev",
     "local": "node test/dev-server.mjs"

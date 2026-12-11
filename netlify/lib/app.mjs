@@ -1,32 +1,45 @@
 /* The Orbweave web API. One function: handle(Request, {ip}) -> Response.
    Everything that matters is enforced here, on the server. The browser only shows or hides buttons.
-     viewer  read workspaces
-     editor  read, and propose changes (they are stored as a change request; nothing is written until an admin approves)
-     admin   everything an editor can, write directly, approve or reject changes, manage editors and viewers
-     owner   no limits: also manages admins and owners, deletes workspaces */
-import { env } from './env.mjs';
-import { hashPassword, verifyPassword, dummyVerify, randomId, safeEqual, signToken, verifyToken } from './crypto.mjs';
-import { validateModel, cleanIncoming, byteSize, MAX_MODEL_BYTES, diffModel, applyOps, summarize, describe, emptyModel, buildView, statsOf } from './changes.mjs';
 
-export const ROLES = ['viewer', 'editor', 'admin', 'owner'];
-const RANK = { viewer: 1, editor: 2, admin: 3, owner: 4 };
-const COOKIE = 'orb_session';
-const SESSION_SECONDS = 12 * 3600;
+   People      anyone can have an account (email, own password, authenticator-app 2FA on every sign-in).
+   Workspaces  each belongs to the person who made it (superadmin). Access is per workspace:
+                 superadmin  everything, including deleting it, appointing admins and handing it over
+                 admin       everything except deleting it and appointing/removing admins
+                 custom role created by an admin, with switches: add / edit / delete entries, change structure, approve, and "changes wait for approval"
+   Owner       the site owner sees and can do everything, in every workspace and on every account.
+   Viewers     can also come in through a private link sent to their email, with no account. */
+import { env } from './env.mjs';
+import { hashPassword, verifyPassword, dummyVerify, randomId, safeEqual, signToken, verifyToken, sha256hex, emailKey, normEmail, validEmail, randomDigits,
+  seal, open, newTotpSecret, checkTotp, totpUri, newRecoveryCode, normRecovery } from './crypto.mjs';
+import { validateModel, cleanIncoming, byteSize, MAX_MODEL_BYTES, diffModel, applyOps, summarize, describe, emptyModel, buildView, statsOf } from './changes.mjs';
+import { accessOf, defaultRoles, cleanPerms, cleanRoleName, MAX_ROLES, isAdminLevel, canApprove, canWriteDirect, canPropose, canDeleteWs, canAppoint, publicAccess, checkOps, roleChangeProblem, LINK_ACCESS, anyWrite } from './access.mjs';
+import { createMailer, templates } from './mail.mjs';
+
+const SESSION_COOKIE = 'orb_session', PRE_COOKIE = 'orb_pre';
+const SESSION_SECONDS = 12 * 3600, PRE_SECONDS = 10 * 60;
 const MIN_PW = 12;
 const SNAP_EVERY_MS = 10 * 60 * 1000, BURST_MS = 5 * 60 * 1000, KEEP_HISTORY = 30;
 const WIN_MS = 15 * 60 * 1000, USER_LIMIT = 5, IP_LIMIT = 40;
+const CODE_MS = 15 * 60 * 1000, INVITE_MS = 14 * 24 * 3600 * 1000, LINK_MS = 90 * 24 * 3600 * 1000;
+const DEFAULT_SETTINGS = { signup: 'invite', maxWorkspaces: 5 };
 const pad = n => String(n).padStart(8, '0');
+const clone = v => JSON.parse(JSON.stringify(v));
 
 class HttpError extends Error { constructor(status, msg, extra) { super(msg); this.status = status; this.extra = extra; } }
 const fail = (status, msg, extra) => { throw new HttpError(status, msg, extra); };
 
-export function createApp({ store, now = () => Date.now(), secret, setupKey } = {}) {
+export function createApp({ store, now = () => Date.now(), secret, setupKey, mailer: mailerIn } = {}) {
   const S = () => secret ?? env('SESSION_SECRET');
   const SETUP = () => setupKey ?? env('SETUP_KEY');
+  const mailer = mailerIn === undefined ? createMailer() : mailerIn;
   const iso = t => new Date(t).toISOString();
 
   /* ---------- helpers ---------- */
-  const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+  const json = (status, body, headers = {}) => {
+    const h = new Headers({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    for (const [k, v] of Object.entries(headers)) { if (Array.isArray(v)) v.forEach(x => h.append(k, x)); else h.set(k, v); }
+    return new Response(JSON.stringify(body), { status, headers: h });
+  };
   const readJson = async (req, max = MAX_MODEL_BYTES + 200_000) => {
     const txt = await req.text();
     if (txt.length > max) fail(413, 'That is too large to save. The limit is about 4.5 MB per workspace.');
@@ -34,46 +47,30 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
     try { const v = JSON.parse(txt); return v && typeof v === 'object' ? v : fail(400, 'Bad request.'); } catch (e) { if (e instanceof HttpError) throw e; fail(400, 'Bad request.'); }
   };
   const normUser = u => { u = String(u || '').trim().toLowerCase(); return /^[a-z0-9][a-z0-9._-]{2,31}$/.test(u) ? u : ''; };
-  const cleanName = (s, max = 80) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
-  const pubUser = u => ({ username: u.username, displayName: u.displayName, role: u.role, disabled: !!u.disabled, mustChange: !!u.mustChange, createdAt: u.createdAt });
-  const pwProblem = (pw, username) => {
+  const cleanName = (s, max = 80) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  const pubUser = u => ({ username: u.username, displayName: u.displayName, email: u.email || '', emailVerified: !!u.emailVerified, isOwner: !!u.isOwner, mustChange: !!u.mustChange, needEmail: !u.email || !u.emailVerified, createdAt: u.createdAt });
+  const pwProblem = (pw, ...avoid) => {
     pw = String(pw ?? '');
     if (pw.length < MIN_PW) return `Use at least ${MIN_PW} characters.`;
     if (pw.length > 200) return 'That password is too long.';
-    if (username && pw.toLowerCase().includes(username)) return 'The password must not contain the username.';
+    for (const a of avoid) if (a && a.length >= 3 && pw.toLowerCase().includes(a)) return 'The password must not contain your username or email name.';
     if (/^(.)\1+$/.test(pw)) return 'Pick a less repetitive password.';
     return '';
   };
-  const cookieHeader = (req, value, maxAge) => {
+  const cookieHeader = (req, name, value, maxAge) => {
     const secure = new URL(req.url).protocol === 'https:' ? '; Secure' : '';
-    return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
+    return `${name}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
   };
   const parseCookies = req => Object.fromEntries((req.headers.get('cookie') || '').split(';').map(s => s.trim()).filter(Boolean).map(s => { const i = s.indexOf('='); return [s.slice(0, i), s.slice(i + 1)]; }));
+  const siteUrl = req => (env('SITE_URL') || new URL(req.url).origin).replace(/\/$/, '');
 
-  /* ---------- audit ---------- */
-  const monthOf = t => iso(t).slice(0, 7);
-  /* replaceKey: an earlier audit line of the same editing burst is superseded by the cumulative one */
-  async function audit(actor, action, detail = {}) {
-    const { replaceKey, ...rest } = detail;
-    const t = now(), key = `audit/${monthOf(t)}/${iso(t)}-${randomId(4)}`;
-    await store.put(key, { t: iso(t), by: actor ? actor.username : (rest.by || null), role: actor ? actor.role : null, action, ...rest });
-    if (replaceKey) await store.del(replaceKey);
-    return key;
+  /* count an attempt and say how many minutes remain if the limit is passed (0 = fine) */
+  async function hit(key, limit, win = WIN_MS) {
+    const t = now(), r = await store.get(key); const f = ((r && r.value.f) || []).filter(x => t - x < win);
+    if (f.length >= limit) return Math.max(1, Math.ceil((win - (t - f[0])) / 60000));
+    f.push(t); await store.put(key, { f }); return 0;
   }
-
-  /* ---------- auth ---------- */
-  async function getUser(name) { const r = await store.get('users/' + name); return r ? { ...r.value, _etag: r.etag } : null; }
-  async function authenticate(req) {
-    const sec = S(); if (!sec || sec.length < 32) fail(500, 'The server is not configured: set SESSION_SECRET to a random value of at least 32 characters.');
-    const tok = verifyToken(parseCookies(req)[COOKIE], sec);
-    if (!tok || !tok.u || tok.exp * 1000 < now()) return null;
-    const u = await getUser(tok.u);
-    if (!u || u.disabled || (u.tv || 0) !== tok.tv) return null;
-    return u;
-  }
-  const issue = (req, u) => cookieHeader(req, signToken({ u: u.username, tv: u.tv || 0, exp: Math.floor(now() / 1000) + SESSION_SECONDS }, S()), SESSION_SECONDS);
-  const need = (u, role) => { if (!u) fail(401, 'Sign in first.'); if (RANK[u.role] < RANK[role]) fail(403, 'Your role does not allow that.'); };
-
+  /* failure counters: peek first, record only failures */
   async function limited(keys) {
     const t = now();
     for (const [key, limit] of keys) {
@@ -88,8 +85,107 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
   }
   const clearFails = async keys => { for (const [key] of keys) await store.del(key); };
 
-  /* ---------- workspaces ---------- */
-  const wsKey = id => 'ws/' + id, metaKey = id => 'wsmeta/' + id, histKey = (id, rev) => `hist/${id}/${pad(rev)}`;
+  /* ---------- settings ---------- */
+  const getSettings = async () => ({ ...DEFAULT_SETTINGS, ...((await store.get('meta/settings'))?.value || {}) });
+
+  /* ---------- audit ---------- */
+  const monthOf = t => iso(t).slice(0, 7);
+  /* replaceKey: an earlier audit line of the same editing burst is superseded by the cumulative one */
+  async function audit(actor, action, detail = {}) {
+    const { replaceKey, ...rest } = detail;
+    const t = now(), tail = `${iso(t)}-${randomId(4)}`, key = `audit/${monthOf(t)}/${tail}`;
+    await store.put(key, { t: iso(t), by: actor ? actor.username : (rest.by || null), owner: !!(actor && actor.isOwner), action, ...rest });
+    if (rest.ws) await store.put(`wsaudit/${rest.ws}/${tail}`, { t: iso(t), by: actor ? actor.username : (rest.by || null), owner: !!(actor && actor.isOwner), action, ...rest });
+    if (replaceKey) { await store.del(replaceKey); if (rest.ws) await store.del(`wsaudit/${rest.ws}/${replaceKey.split('/').slice(2).join('/')}`); }
+    return key;
+  }
+
+  /* ---------- mail ---------- */
+  async function deliver(to, kind, data) {
+    const m = templates[kind](data);
+    let res = { sent: false, error: 'No mail service is configured.' };
+    if (mailer) res = await mailer.send({ to, ...m });
+    if (!res.sent) {
+      await store.put(`outbox/${iso(now())}-${randomId(3)}`, { to, kind, subject: m.subject, text: m.text, at: iso(now()), error: res.error });
+      const keys = await store.list('outbox/');
+      for (const k of keys.slice(0, Math.max(0, keys.length - 200))) await store.del(k);
+    }
+    return res;
+  }
+
+  /* ---------- accounts ---------- */
+  const userKey = n => 'users/' + n;
+  async function getUser(name) { const r = await store.get(userKey(name)); return r ? { ...r.value, _etag: r.etag } : null; }
+  async function saveUser(u, ifMatch) { const v = { ...u }; delete v._etag; return store.put(userKey(u.username), v, ifMatch === undefined ? {} : { ifMatch }); }
+  async function putUser(u) {           // read-modify-write with the etag we hold; the caller reloads on conflict
+    const w = await saveUser(u, u._etag); if (!w.ok) fail(409, 'That account changed while you were working. Try again.'); return w;
+  }
+  async function userByEmail(email) {
+    const r = await store.get('emailidx/' + emailKey(email)); if (!r) return null;
+    return getUser(r.value.u);
+  }
+  async function allUsers() { const out = []; for (const k of await store.list('users/')) { const r = await store.get(k); if (r) out.push({ ...r.value, _etag: r.etag }); } return out; }
+  function usernameFromEmail(email) {
+    let b = email.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '').replace(/^[^a-z0-9]+/, '').slice(0, 24);
+    while (b.length < 3) b += Math.floor(Math.random() * 10);
+    return b;
+  }
+  async function createAccount({ email, displayName, createdBy, extra = {} }) {
+    const base = usernameFromEmail(email);
+    for (let i = 0; i < 8; i++) {
+      const name = i === 0 ? base : (i < 6 ? base.slice(0, 26) + (i + 1) : base.slice(0, 22) + '-' + randomId(3).toLowerCase().replace(/[^a-z0-9]/g, 'x'));
+      const u = { username: name, displayName: cleanName(displayName, 60) || base, email, emailVerified: false, pw: null, createdAt: iso(now()), createdBy: createdBy || name, tv: 0, mustChange: false, ...extra };
+      const w = await store.put(userKey(name), u, { ifNew: true });
+      if (w.ok) return { ...u, _etag: w.etag };
+    }
+    fail(500, 'Could not create the account. Try again.');
+  }
+  async function claimEmail(u, email) {
+    const c = await store.put('emailidx/' + emailKey(email), { u: u.username }, { ifNew: true });
+    if (!c.ok) { const cur = (await store.get('emailidx/' + emailKey(email)))?.value; if (!cur || cur.u !== u.username) return false; }
+    return true;
+  }
+  const issueSession = (req, u) => cookieHeader(req, SESSION_COOKIE, signToken({ u: u.username, tv: u.tv || 0, m: 1, exp: Math.floor(now() / 1000) + SESSION_SECONDS }, S()), SESSION_SECONDS);
+  const issuePre = (req, u, st) => cookieHeader(req, PRE_COOKIE, signToken({ u: u.username, tv: u.tv || 0, st, exp: Math.floor(now() / 1000) + PRE_SECONDS }, S()), PRE_SECONDS);
+  const clearCookie = (req, name) => cookieHeader(req, name, '', 0);
+  const secOk = () => { const sec = S(); if (!sec || sec.length < 32) fail(500, 'The server is not configured: set SESSION_SECRET to a random value of at least 32 characters.'); return sec; };
+
+  async function authenticate(req) {
+    const sec = secOk();
+    const tok = verifyToken(parseCookies(req)[SESSION_COOKIE], sec);
+    if (!tok || !tok.u || tok.m !== 1 || tok.exp * 1000 < now()) return null;
+    const u = await getUser(tok.u);
+    if (!u || u.disabled || !u.pw || (u.tv || 0) !== tok.tv) return null;
+    return u;
+  }
+  async function preAuth(req) {
+    const sec = secOk();
+    const tok = verifyToken(parseCookies(req)[PRE_COOKIE], sec);
+    if (!tok || !tok.u || tok.exp * 1000 < now()) return null;
+    const u = await getUser(tok.u);
+    if (!u || u.disabled || !u.pw || (u.tv || 0) !== tok.tv) return null;
+    return { u, st: tok.st };
+  }
+  const need = u => { if (!u) fail(401, 'Sign in first.'); };
+  const needOwner = u => { need(u); if (!u.isOwner) fail(403, 'Only the owner can do that.'); };
+  const sealKey = () => S();
+
+  /* one-time codes: email verification, password reset, new email address */
+  async function issueCode(username, purpose, email) {
+    const code = randomDigits(6);
+    await store.put('vc/' + username, { h: sha256hex(`${username}:${purpose}:${code}`), purpose, email: email || '', exp: now() + CODE_MS, tries: 0 });
+    return code;
+  }
+  async function checkCode(username, purpose, code) {
+    const r = await store.get('vc/' + username); if (!r) return null;
+    const v = r.value; if (v.purpose !== purpose || v.exp < now() || v.tries >= 5) return null;
+    if (!safeEqual(v.h, sha256hex(`${username}:${purpose}:${String(code ?? '').replace(/\s/g, '')}`))) { await store.put('vc/' + username, { ...v, tries: v.tries + 1 }); return null; }
+    await store.del('vc/' + username); return v;
+  }
+  const maskEmail = e => { const [a, d] = String(e).split('@'); return (a.length > 2 ? a.slice(0, 2) : a.slice(0, 1)) + '…@' + d; };
+
+  /* ---------- workspaces: storage ---------- */
+  const wsKey = id => 'ws/' + id, metaKey = id => 'wsmeta/' + id, histKey = (id, rev) => `hist/${id}/${pad(rev)}`, aclKey = id => 'acl/' + id;
   const validId = id => /^[a-z0-9]{4,24}$/.test(String(id || ''));
   async function readWs(id) { if (!validId(id)) fail(404, 'No such workspace.'); const r = await store.get(wsKey(id)); if (!r) fail(404, 'No such workspace.'); return r; }
   const wsMetaOf = (ws, extra = {}) => ({ id: ws.id, name: ws.name, rev: ws.rev, updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, entries: ws.model.entries.length, bytes: byteSize(ws.model), ...extra });
@@ -103,7 +199,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
     for (const k of keys) { const r = await store.get(k); if (r) out.push(r.value); }
     return out;
   }
-  /* revisions that signed-in editors started from: kept so their changes can be compared against the right version */
+  /* revisions that proposing members started from: kept so their changes can be compared against the right version */
   const EB_MS = (SESSION_SECONDS + 3600) * 1000;
   const ebKey = (id, user) => `eb/${id}/${user}`;
   const noteBase = (id, user, rev) => store.put(ebKey(id, user), { rev, at: now() });
@@ -160,6 +256,48 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
     }
     fail(409, 'The workspace is being changed by someone else right now. Try again.', { conflict: true });
   }
+
+  /* ---------- workspaces: access ---------- */
+  const memKey = (u, id) => `mem/${u}/${id}`;
+  async function aclOf(id) { if (!validId(id)) return null; const r = await store.get(aclKey(id)); return r ? { ...r.value, _etag: r.etag } : null; }
+  async function accessFor(me, id) {
+    if (!validId(id)) return null;
+    const acl = await aclOf(id); if (!acl) return null;
+    const a = accessOf(me, acl); return a ? { ...a, acl } : null;
+  }
+  async function needAccess(me, id) { need(me); const a = await accessFor(me, id); if (!a) fail(404, 'No such workspace.'); await readWs(id); return a; }
+  const needAdmin = a => { if (!isAdminLevel(a)) fail(403, 'Only an admin or the superadmin can do that.'); };
+  async function mutateAcl(id, f) {
+    for (let i = 0; i < 6; i++) {
+      const r = await store.get(aclKey(id)); if (!r) fail(404, 'No such workspace.');
+      const acl = clone(r.value); const out = await f(acl); if (out === false) return acl;
+      const w = await store.put(aclKey(id), acl, { ifMatch: r.etag }); if (w.ok) return acl;
+    }
+    fail(409, 'The workspace access list is being changed by someone else. Try again.');
+  }
+  const roleLabel = (acl, rid) => rid === 'admin' ? 'Admin' : rid === 'superadmin' ? 'Superadmin' : (acl.roles[rid] && acl.roles[rid].name) || 'Unknown role';
+  async function addMember(id, username, rid) {
+    await mutateAcl(id, acl => { if (acl.superadmin === username) return false; acl.members[username] = rid; });
+    await store.put(memKey(username, id), { role: rid, at: iso(now()) });
+  }
+  async function dropMember(id, username) {
+    await mutateAcl(id, acl => { delete acl.members[username]; });
+    await store.del(memKey(username, id)); await store.del(openKey(id, username)); await store.del(`chgmeta/${id}/${username}`); await store.del(ebKey(id, username));
+  }
+  async function attachInvites(u) {      // an account with a verified email picks up everything it was invited to
+    if (!u.email || !u.emailVerified) return 0; let n = 0;
+    for (const k of await store.list(`invem/${emailKey(u.email)}/`)) {
+      const ref = await store.get(k); if (!ref) continue;
+      const inv = (await store.get('inv/' + ref.value.id))?.value; await store.del(k);
+      if (!inv || inv.exp < now()) { if (inv) { await store.del('inv/' + inv.id); await store.del(`invws/${inv.ws}/${inv.id}`); } continue; }
+      const acl = await aclOf(inv.ws); if (!acl) { await store.del('inv/' + inv.id); continue; }
+      const valid = inv.role === 'admin' || acl.roles[inv.role];
+      if (valid && acl.superadmin !== u.username && !acl.members[u.username]) { await addMember(inv.ws, u.username, inv.role); n++; await audit(u, 'invite-accepted', { ws: inv.ws, wsName: (await store.get(metaKey(inv.ws)))?.value?.name, role: roleLabel(acl, inv.role), invitedBy: inv.by }); }
+      await store.del('inv/' + inv.id); await store.del(`invws/${inv.ws}/${inv.id}`);
+    }
+    return n;
+  }
+
   /* ---------- change requests ---------- */
   const openKey = (id, user) => `chg/${id}/open-${user}`;
   const opsHash = ops => { let h = 5381; const s = JSON.stringify(ops.map(o => [o.k, o.op, o.id, o.fields, o.after])); for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return String(h); };
@@ -179,193 +317,356 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
     if (rej && rej.rejected) return { state: 'rejected', comment: rej.comment || '', by: rej.by, at: rej.at, count: rej.count };
     return { state: 'none' };
   }
+  const cleanOps = ops => ops.filter(o => !(o.k === 'entry' && o.op === 'edit' && o.fields.length === 0));
+
+  /* ---------- migration from the first (single-site, username-only) version ---------- */
+  async function migrate() {
+    if (await store.get('meta/migrated2')) return;
+    const users = await allUsers(); let ownerName = (await store.get('meta/owner'))?.value?.username || '';
+    for (const u of users) {
+      if (u.role === undefined) continue;
+      const nu = { ...u }; if (u.role === 'owner') nu.isOwner = true; nu.legacyRole = u.role; delete nu.role; if (!ownerName && nu.isOwner) ownerName = nu.username;
+      await store.put(userKey(u.username), (() => { const v = { ...nu }; delete v._etag; return v; })());
+    }
+    const legacy = users.filter(u => u.role !== undefined && u.role !== 'owner');
+    for (const k of await store.list('ws/')) {
+      const id = k.slice(3); if (await store.get(aclKey(id))) continue;
+      const ws = (await store.get(k))?.value; if (!ws) continue;
+      const sup = ownerName || ws.createdBy;
+      const members = {}; for (const u of legacy) members[u.username] = u.role === 'admin' ? 'admin' : u.role === 'editor' ? 'editor' : 'viewer';
+      await store.put(aclKey(id), { superadmin: sup, members, roles: defaultRoles(), createdAt: ws.createdAt || iso(now()) }, { ifNew: true });
+      await store.put(memKey(sup, id), { role: 'superadmin', at: iso(now()) });
+      for (const [u, r] of Object.entries(members)) await store.put(memKey(u, id), { role: r, at: iso(now()) });
+    }
+    await store.put('meta/migrated2', { at: iso(now()) });
+  }
+
+  const accessSummary = a => ({ level: a.level, role: a.roleId, roleName: a.roleName });
 
   /* ---------- the route table ---------- */
   async function route(req, ctx) {
     const url = new URL(req.url), method = req.method;
     const parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
     const seg = parts[0] || '';
+    const ip = ctx.ip || 'x';
 
     if (method !== 'GET' && method !== 'HEAD') {
       if (req.headers.get('x-orbweave') !== '1') fail(403, 'Bad request origin.');
       const o = req.headers.get('origin'); if (o && new URL(o).host !== url.host) fail(403, 'Bad request origin.');
     }
+    secOk();
+    await migrate();
 
-    /* --- public --- */
+    /* ================= public ================= */
     if (seg === 'session' && method === 'GET') {
-      const u = await authenticate(req);
-      const owner = await store.get('meta/owner');
-      return json(200, { user: u ? pubUser(u) : null, setupNeeded: !owner, minPassword: MIN_PW });
+      const u = await authenticate(req), owner = await store.get('meta/owner'), st = await getSettings();
+      let pre = null; if (!u) { const p = await preAuth(req); if (p) pre = { stage: p.st, email: p.u.email ? maskEmail(p.u.email) : '' }; }
+      return json(200, { user: u ? pubUser(u) : null, pre, setupNeeded: !owner, minPassword: MIN_PW, signup: st.signup, mail: !!mailer });
     }
     if (seg === 'setup' && method === 'POST') {
       const b = await readJson(req); const key = SETUP();
       if (await store.get('meta/owner')) fail(409, 'Setup was already done.');
       if (!key || key.length < 16) fail(503, 'Set the SETUP_KEY environment variable (at least 16 characters) and redeploy, then try again.');
-      const ipKey = [[`rl/setup/${ctx.ip || 'x'}`, 8]];
+      const ipKey = [[`rl/setup/${ip}`, 8]];
       const wait = await limited(ipKey); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
       if (!safeEqual(b.setupKey || '', key)) { await noteFail(ipKey); fail(403, 'That setup key is wrong.'); }
       const name = normUser(b.username); if (!name) fail(400, 'The username needs 3 to 32 characters: lower-case letters, digits, dot, dash or underscore.');
+      const email = normEmail(b.email); if (!validEmail(email)) fail(400, 'Enter your email address. It is how you sign in and receive invitations.');
       const p = pwProblem(b.password, name); if (p) fail(400, p);
       const claim = await store.put('meta/owner', { username: name, at: iso(now()) }, { ifNew: true }); if (!claim.ok) fail(409, 'Setup was already done.');
-      const u = { username: name, displayName: cleanName(b.displayName, 60) || name, role: 'owner', pw: await hashPassword(b.password), createdAt: iso(now()), createdBy: name, tv: 0, mustChange: false };
-      await store.put('users/' + name, u, { ifNew: true });
+      const u = { username: name, displayName: cleanName(b.displayName, 60) || name, email, emailVerified: true, isOwner: true, pw: await hashPassword(b.password), createdAt: iso(now()), createdBy: name, tv: 0, mustChange: false };
+      await store.put(userKey(name), u, { ifNew: true }); await store.put('emailidx/' + emailKey(email), { u: name }, { ifNew: true });
+      await store.put('meta/migrated2', { at: iso(now()) });
       await audit(u, 'setup', { detail: 'First owner created' });
-      return json(200, { ok: true, user: pubUser(u) }, { 'set-cookie': issue(req, u) });
+      return json(200, { ok: true, stage: 'enroll' }, { 'set-cookie': issuePre(req, u, 'enroll') });
     }
-    if (seg === 'login' && method === 'POST') {
-      const b = await readJson(req, 10_000); const name = normUser(b.username);
-      const keys = [[`rl/u/${name || '_'}`, USER_LIMIT], [`rl/ip/${ctx.ip || 'x'}`, IP_LIMIT]];
+    if (seg === 'recover' && method === 'POST') {          // the owner lost the authenticator app and the recovery codes: the setup key proves control of the site
+      const b = await readJson(req, 10_000), key = SETUP(); const keys = [[`rl/recover/${ip}`, 5]];
+      const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      if (!key || key.length < 16 || !safeEqual(b.setupKey || '', key)) { await noteFail(keys); fail(403, 'That setup key is wrong.'); }
+      const u = await getUser(normUser(b.username)); if (!u || !u.isOwner) { await noteFail(keys); fail(404, 'There is no owner with that username.'); }
+      const p = pwProblem(b.password, u.username); if (p) fail(400, p);
+      const nu = { ...u, pw: await hashPassword(b.password), totp: undefined, rc: undefined, tv: (u.tv || 0) + 1, mustChange: false, disabled: false }; delete nu.totp; delete nu.rc;
+      await putUser(nu); await audit(nu, 'owner-recover', {});
+      return json(200, { ok: true });
+    }
+
+    if (seg === 'signup' && method === 'POST') {
+      const b = await readJson(req, 10_000), st = await getSettings();
+      const wait = await hit(`rl/su/${ip}`, 8, 3600_000); if (wait) fail(429, `Too many sign-up attempts from here. Try again in ${wait} minutes.`);
+      const email = normEmail(b.email); if (!validEmail(email)) fail(400, 'Enter a valid email address.');
+      const name = cleanName(b.displayName, 60); if (!name) fail(400, 'Enter your name.');
+      let inv = null;
+      if (b.invite) inv = await invitePeek(b.invite);
+      if (b.invite && (!inv || inv.email !== email)) fail(400, 'This invitation is not valid for that email address, or it has expired.');
+      if (st.signup !== 'open' && !inv) fail(403, st.signup === 'closed' ? 'New accounts are switched off on this site.' : 'This site is invitation-only. Ask someone for an invitation.');
+      const existing = await userByEmail(email);
+      if (existing && existing.pw) {                 // never reveal that the address is taken
+        if (!(await hit(`rl/mail/${emailKey(email)}`, 4, 3600_000))) await deliver(email, 'already', {});
+        return json(200, { ok: true, next: 'verify', email });
+      }
+      let acct = existing;
+      if (!acct) {
+        acct = await createAccount({ email, displayName: name, extra: { pending: true } });
+        if (!(await claimEmail(acct, email))) { await store.del(userKey(acct.username)); return json(200, { ok: true, next: 'verify', email }); }
+      }
+      if (inv) return json(200, { ok: true, next: 'password', email, invite: true });    // the invitation link proved the mailbox: choose a password now
+      if (await hit(`rl/mail/${emailKey(email)}`, 6, 3600_000)) fail(429, 'Too many codes were sent to that address. Try again in an hour.');
+      const code = await issueCode(acct.username, 'verify', email);
+      const sent = await deliver(email, 'verify', { code });
+      return json(200, { ok: true, next: 'verify', email, manual: !sent.sent });
+    }
+    if (seg === 'verify' && method === 'POST' && !parts[1]) {            // email code + the password the person chooses
+      const b = await readJson(req, 10_000); const email = normEmail(b.email);
+      const keys = [[`rl/vf/${emailKey(email)}`, 8], [`rl/ip/${ip}`, IP_LIMIT]];
+      const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      const acct = validEmail(email) ? await userByEmail(email) : null;
+      const bad = async () => { await noteFail(keys); fail(400, 'That code is wrong or has expired. Ask for a new one.'); };
+      if (!acct || acct.pw) await bad();
+      const p = pwProblem(b.password, acct.username, email.split('@')[0]); if (p) fail(400, p);
+      const v = await checkCode(acct.username, 'verify', b.code); if (!v || v.email !== email) await bad();
+      return json(200, await activate(acct, b.password, email));
+    }
+    if (seg === 'join' && method === 'POST') {              // invitation link: choose a password, no code needed
+      const b = await readJson(req, 10_000); const email = normEmail(b.email);
+      const wait = await hit(`rl/join/${ip}`, 12, 3600_000); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      const inv = await invitePeek(b.invite); if (!inv || inv.email !== email) fail(400, 'This invitation is not valid for that email address, or it has expired.');
+      const acct = await userByEmail(email); if (!acct || acct.pw) fail(409, 'This address already has an account. Sign in instead.');
+      const p = pwProblem(b.password, acct.username, email.split('@')[0]); if (p) fail(400, p);
+      return json(200, await activate(acct, b.password, email));
+    }
+    async function activate(acct, password, email) {
+      const nu = { ...acct, pw: await hashPassword(password), email, emailVerified: true }; delete nu.pending; await putUser(nu);
+      const n = await attachInvites(nu); await audit(nu, 'signup', { invitesAccepted: n });
+      return { ok: true, next: 'login' };
+    }
+    if (seg === 'verify' && parts[1] === 'resend' && method === 'POST') {
+      const b = await readJson(req, 5000); const email = normEmail(b.email);
+      const acct = validEmail(email) ? await userByEmail(email) : null;
+      if (acct && !acct.pw && !(await hit(`rl/mail/${emailKey(email)}`, 6, 3600_000))) { const code = await issueCode(acct.username, 'verify', email); const sent = await deliver(email, 'verify', { code }); return json(200, { ok: true, manual: !sent.sent }); }
+      return json(200, { ok: true });
+    }
+    if (seg === 'reset' && method === 'POST' && !parts[1]) {
+      const b = await readJson(req, 5000); const email = normEmail(b.email);
+      const wait = await hit(`rl/rs/${ip}`, 10, 3600_000); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      const acct = validEmail(email) ? await userByEmail(email) : null; let manual = false;
+      if (acct && acct.pw && !acct.disabled && !(await hit(`rl/mail/${emailKey(email)}`, 6, 3600_000))) { const code = await issueCode(acct.username, 'reset', email); manual = !(await deliver(email, 'reset', { code })).sent; }
+      return json(200, { ok: true, manual: manual && !!acct });
+    }
+    if (seg === 'reset' && parts[1] === 'confirm' && method === 'POST') {
+      const b = await readJson(req, 10_000); const email = normEmail(b.email);
+      const keys = [[`rl/vf/${emailKey(email)}`, 8], [`rl/ip/${ip}`, IP_LIMIT]];
+      const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      const acct = validEmail(email) ? await userByEmail(email) : null;
+      const bad = async () => { await noteFail(keys); fail(400, 'That code is wrong or has expired. Ask for a new one.'); };
+      if (!acct || !acct.pw) await bad();
+      const p = pwProblem(b.password, acct.username, email.split('@')[0]); if (p) fail(400, p);
+      if (!(await checkCode(acct.username, 'reset', b.code))) await bad();
+      const nu = { ...acct, pw: await hashPassword(b.password), tv: (acct.tv || 0) + 1, mustChange: false }; await putUser(nu);
+      await audit(nu, 'password-reset', {}); return json(200, { ok: true });
+    }
+
+    if (seg === 'login' && method === 'POST' && !parts[1]) {
+      const b = await readJson(req, 10_000); const idf = String(b.id ?? b.username ?? '').trim().toLowerCase();
+      const keys = [[`rl/u/${sha256hex(idf).slice(0, 16)}`, USER_LIMIT], [`rl/ip/${ip}`, IP_LIMIT]];
       const wait = await limited(keys); if (wait) fail(429, `Too many sign-in attempts. Try again in ${wait} minute${wait === 1 ? '' : 's'}.`);
-      const u = name ? await getUser(name) : null;
-      const ok = u && !u.disabled ? await verifyPassword(b.password, u.pw) : await dummyVerify(b.password);
-      if (!ok) { await noteFail(keys); await audit(null, 'login-failed', { by: name || '?' }); fail(401, 'Wrong username or password.'); }
+      const u = idf.includes('@') ? (validEmail(idf) ? await userByEmail(idf) : null) : (normUser(idf) ? await getUser(normUser(idf)) : null);
+      const ok = u && u.pw && !u.disabled ? await verifyPassword(b.password, u.pw) : await dummyVerify(b.password);
+      if (!ok) { await noteFail(keys); await audit(null, 'login-failed', { by: idf.slice(0, 60) || '?' }); fail(401, 'Wrong email or password.'); }
       await clearFails([keys[0]]);
-      await audit(u, 'login', {});
-      return json(200, { ok: true, user: pubUser(u) }, { 'set-cookie': issue(req, u) });
+      const stage = u.totp && u.totp.on ? 'totp' : 'enroll';
+      return json(200, { ok: true, stage, email: u.email ? maskEmail(u.email) : '' }, { 'set-cookie': issuePre(req, u, stage) });
     }
-    if (seg === 'logout' && method === 'POST') return json(200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) });
+    if (seg === 'login' && parts[1] === '2fa' && method === 'POST') {
+      const b = await readJson(req, 5000); const pre = await preAuth(req);
+      if (!pre || pre.st !== 'totp') fail(401, 'Sign in again.', { restart: true });
+      const u = pre.u, keys = [[`rl/2fa/${u.username}`, 6], [`rl/ip/${ip}`, IP_LIMIT]];
+      const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minute${wait === 1 ? '' : 's'}.`);
+      let used = '';
+      if (b.recovery) {
+        const h = sha256hex(normRecovery(b.recovery)); const rc = u.rc || [];
+        if (normRecovery(b.recovery).length === 10 && rc.includes(h)) { const nu = { ...u, rc: rc.filter(x => x !== h) }; if ((await saveUser(nu, u._etag)).ok) used = 'recovery'; }
+      } else {
+        const secretB32 = open(u.totp.sec, sealKey()); const step = secretB32 ? checkTotp(secretB32, b.code, now(), u.totp.last ?? -1) : null;
+        if (step !== null) { const nu = { ...u, totp: { ...u.totp, last: step } }; await saveUser(nu, u._etag); used = 'totp'; }
+      }
+      if (!used) { await noteFail(keys); await audit(null, '2fa-failed', { by: u.username }); fail(401, b.recovery ? 'That recovery code is not valid.' : 'That code is wrong. Codes change every 30 seconds.'); }
+      await clearFails([keys[0]]);
+      const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, 'login', { via: used });
+      const left = (fresh.rc || []).length;
+      return json(200, { ok: true, user: pubUser(fresh), recoveryLeft: used === 'recovery' ? left : undefined }, { 'set-cookie': [issueSession(req, fresh), clearCookie(req, PRE_COOKIE)] });
+    }
+    if (seg === '2fa' && parts[1] === 'begin' && method === 'POST') {
+      const pre = await preAuth(req); if (!pre || pre.st !== 'enroll') fail(401, 'Sign in again.', { restart: true });
+      const u = pre.u, sec = newTotpSecret();
+      await putUser({ ...u, totp: { pend: seal(sec, sealKey()) } });
+      return json(200, { ok: true, secret: sec, uri: totpUri(sec, u.email || u.username) });
+    }
+    if (seg === '2fa' && parts[1] === 'confirm' && method === 'POST') {
+      const b = await readJson(req, 5000); const pre = await preAuth(req); if (!pre || pre.st !== 'enroll') fail(401, 'Sign in again.', { restart: true });
+      const u = pre.u, keys = [[`rl/2fa/${u.username}`, 8]]; const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      const sec = u.totp && u.totp.pend ? open(u.totp.pend, sealKey()) : null; if (!sec) fail(400, 'Start again: scan the code first.', { restart2fa: true });
+      const step = checkTotp(sec, b.code, now(), -1); if (step === null) { await noteFail(keys); fail(400, 'That code is wrong. Check that your phone shows this account, and try the newest code.'); }
+      const recovery = Array.from({ length: 8 }, newRecoveryCode);
+      const nu = { ...u, totp: { sec: seal(sec, sealKey()), on: true, last: step }, rc: recovery.map(c => sha256hex(normRecovery(c))) }; await putUser(nu);
+      const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, '2fa-enrolled', {}); await audit(fresh, 'login', { via: 'enroll' });
+      return json(200, { ok: true, user: pubUser(fresh), recovery }, { 'set-cookie': [issueSession(req, fresh), clearCookie(req, PRE_COOKIE)] });
+    }
+    if (seg === 'logout' && method === 'POST') return json(200, { ok: true }, { 'set-cookie': [clearCookie(req, SESSION_COOKIE), clearCookie(req, PRE_COOKIE)] });
 
-    /* --- everything below needs a signed-in user --- */
-    const me = await authenticate(req); need(me, 'viewer'); ctx.me = me;
+    if (seg === 'invite' && method === 'GET' && parts[1]) {   // what an invitation link is for, before the person has an account
+      const wait = await hit(`rl/invp/${ip}`, 30, 3600_000); if (wait) fail(429, 'Too many attempts.');
+      const inv = await invitePeek(parts[1]); if (!inv) fail(404, 'This invitation is not valid any more.');
+      const acl = await aclOf(inv.ws); const meta = (await store.get(metaKey(inv.ws)))?.value;
+      return json(200, { ok: true, email: inv.email, workspace: meta ? meta.name : '', role: acl ? roleLabel(acl, inv.role) : '', by: inv.byName || inv.by });
+    }
+    if (seg === 'shared' && parts[1] && method === 'GET') {  // view-only link: no account
+      const wait = await hit(`rl/sh/${ip}`, 120, 600_000); if (wait) fail(429, 'Too many requests. Wait a few minutes.');
+      const link = await linkPeek(parts[1]); if (!link) fail(404, 'This link is not valid any more. Ask for a new one.');
+      const ws = (await readWs(link.ws)).value;
+      if (parts[2] === 'meta') return json(200, { rev: ws.rev, updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, mine: null });
+      return json(200, { ok: true, id: ws.id, name: ws.name, rev: ws.rev, model: ws.model, access: publicAccess(LINK_ACCESS), updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, mine: null, guest: true });
+    }
 
+    /* ================= everything below needs a signed-in user ================= */
+    const me = await authenticate(req); need(me); ctx.me = me;
+
+    if (seg === 'me' && method === 'GET') return json(200, { user: pubUser(me), twofa: !!(me.totp && me.totp.on), recoveryLeft: (me.rc || []).length });
     if (seg === 'password' && method === 'POST') {
       const b = await readJson(req, 10_000);
       if (!(await verifyPassword(b.current, me.pw))) fail(403, 'The current password is wrong.');
-      const p = pwProblem(b.next, me.username); if (p) fail(400, p);
+      const p = pwProblem(b.next, me.username, (me.email || '').split('@')[0]); if (p) fail(400, p);
       if (b.next === b.current) fail(400, 'Choose a different password from the current one.');
-      const nu = { ...me, pw: await hashPassword(b.next), tv: (me.tv || 0) + 1, mustChange: false }; delete nu._etag;
-      const w = await store.put('users/' + me.username, nu, { ifMatch: me._etag }); if (!w.ok) fail(409, 'Try again.');
+      const nu = { ...me, pw: await hashPassword(b.next), tv: (me.tv || 0) + 1, mustChange: false }; await putUser(nu);
       await audit(me, 'password-change', {});
-      return json(200, { ok: true, user: pubUser(nu) }, { 'set-cookie': issue(req, nu) });
+      return json(200, { ok: true, user: pubUser(nu) }, { 'set-cookie': issueSession(req, nu) });
+    }
+    if (seg === '2fa' && parts[1] === 'recovery' && method === 'POST') {
+      const b = await readJson(req, 5000);
+      if (!(await verifyPassword(b.password, me.pw))) fail(403, 'The password is wrong.');
+      const sec = me.totp && me.totp.sec ? open(me.totp.sec, sealKey()) : null; const step = sec ? checkTotp(sec, b.code, now(), me.totp.last ?? -1) : null;
+      if (step === null) fail(403, 'That authenticator code is wrong.');
+      const recovery = Array.from({ length: 8 }, newRecoveryCode);
+      await putUser({ ...me, totp: { ...me.totp, last: step }, rc: recovery.map(c => sha256hex(normRecovery(c))) }); await audit(me, '2fa-recovery-regenerated', {});
+      return json(200, { ok: true, recovery });
+    }
+    /* email address: legacy accounts and anyone changing it */
+    if (seg === 'email' && method === 'POST' && !parts[1]) {
+      const b = await readJson(req, 5000); const email = normEmail(b.email); if (!validEmail(email)) fail(400, 'Enter a valid email address.');
+      if (!(await verifyPassword(b.password, me.pw))) fail(403, 'The password is wrong.');
+      const other = await userByEmail(email); if (other && other.username !== me.username) fail(409, 'That address belongs to another account.');
+      const wait = await hit(`rl/mail/${emailKey(email)}`, 6, 3600_000); if (wait) fail(429, 'Too many codes were sent to that address. Try again in an hour.');
+      const code = await issueCode(me.username, 'email', email); const sent = await deliver(email, 'email', { code });
+      return json(200, { ok: true, manual: !sent.sent, canUseSetupKey: !sent.sent && !!me.isOwner });
+    }
+    if (seg === 'email' && parts[1] === 'verify' && method === 'POST') {
+      const b = await readJson(req, 5000); const keys = [[`rl/vf/${me.username}`, 8]]; const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      const pend = (await store.get('vc/' + me.username))?.value; let email = pend && pend.purpose === 'email' && pend.exp > now() ? pend.email : '';
+      let okay = false;
+      if (b.setupKey) { const key = SETUP(); if (me.isOwner && !mailer && email && key && key.length >= 16 && safeEqual(b.setupKey, key)) okay = true; else if (!(me.isOwner && email)) fail(403, 'Setup-key confirmation is only for the owner while no mail service is configured.'); }
+      else if (email) okay = !!(await checkCode(me.username, 'email', b.code));
+      if (!okay) { await noteFail(keys); fail(400, 'That code is wrong or has expired. Ask for a new one.'); }
+      if (!(await claimEmail(me, email))) fail(409, 'That address belongs to another account.');
+      const old = me.email; const nu = { ...me, email, emailVerified: true }; await putUser(nu);
+      if (old && old !== email) await store.del('emailidx/' + emailKey(old));
+      await store.del('vc/' + me.username); await attachInvites(nu); await audit(me, 'email-set', {});
+      return json(200, { ok: true, user: pubUser(nu) });
     }
     if (me.mustChange) fail(403, 'Choose a new password first.', { mustChange: true });
+    if (!me.email || !me.emailVerified) fail(403, 'Add and confirm your email address first.', { needEmail: true });
 
-    /* --- users --- */
-    if (seg === 'users') {
-      need(me, 'admin');
-      if (!parts[1] && method === 'GET') {
-        const out = []; for (const k of await store.list('users/')) { const r = await store.get(k); if (r) out.push(pubUser(r.value)); }
-        return json(200, { users: out.sort((a, b) => RANK[b.role] - RANK[a.role] || a.username.localeCompare(b.username)), canGrant: ROLES.filter(r => RANK[r] < RANK[me.role] || me.role === 'owner') });
-      }
-      if (!parts[1] && method === 'POST') {
-        const b = await readJson(req, 10_000), name = normUser(b.username); if (!name) fail(400, 'The username needs 3 to 32 characters: lower-case letters, digits, dot, dash or underscore.');
-        const role = ROLES.includes(b.role) ? b.role : fail(400, 'Choose a role.');
-        if (me.role !== 'owner' && RANK[role] >= RANK[me.role]) fail(403, 'You can only create users below your own role.');
-        const p = pwProblem(b.password, name); if (p) fail(400, p);
-        const u = { username: name, displayName: cleanName(b.displayName, 60) || name, role, pw: await hashPassword(b.password), createdAt: iso(now()), createdBy: me.username, tv: 0, mustChange: true };
-        const w = await store.put('users/' + name, u, { ifNew: true }); if (!w.ok) fail(409, 'That username is taken.');
-        await audit(me, 'user-create', { target: name, role });
-        return json(200, { ok: true, user: pubUser(u) });
-      }
-      const name = normUser(parts[1]); if (!name) fail(404, 'No such user.');
-      const t = await getUser(name); if (!t) fail(404, 'No such user.');
-      const owners = async () => { let n = 0; for (const k of await store.list('users/')) { const r = await store.get(k); if (r && r.value.role === 'owner' && !r.value.disabled) n++; } return n; };
-      const canTouch = () => { if (t.username === me.username) fail(403, 'Use the account menu to change your own password. You cannot change your own role or access.'); if (me.role !== 'owner' && RANK[t.role] >= RANK[me.role]) fail(403, 'You cannot change a user at or above your own role.'); };
-      if (method === 'PATCH') {
-        canTouch(); const b = await readJson(req, 10_000); const nu = { ...t }; delete nu._etag; const did = [];
-        if (b.role !== undefined) {
-          if (!ROLES.includes(b.role)) fail(400, 'Unknown role.');
-          if (me.role !== 'owner' && RANK[b.role] >= RANK[me.role]) fail(403, 'You can only grant roles below your own.');
-          if (t.role === 'owner' && !t.disabled && b.role !== 'owner' && await owners() < 2) fail(409, 'There must always be one active owner.');
-          if (b.role !== t.role) { nu.role = b.role; nu.tv = (nu.tv || 0) + 1; did.push('role→' + b.role); }
-        }
-        if (b.disabled !== undefined) {
-          if (b.disabled && t.role === 'owner' && !t.disabled && await owners() < 2) fail(409, 'There must always be one active owner.');
-          if (!!b.disabled !== !!t.disabled) { nu.disabled = !!b.disabled; nu.tv = (nu.tv || 0) + 1; did.push(b.disabled ? 'disabled' : 'enabled'); }
-        }
-        if (b.displayName !== undefined) { nu.displayName = cleanName(b.displayName, 60) || nu.username; did.push('name'); }
-        if (b.password !== undefined) { const p = pwProblem(b.password, nu.username); if (p) fail(400, p); nu.pw = await hashPassword(b.password); nu.mustChange = true; nu.tv = (nu.tv || 0) + 1; did.push('password reset'); }
-        const w = await store.put('users/' + name, nu, { ifMatch: t._etag }); if (!w.ok) fail(409, 'That user changed while you were editing. Reload and try again.');
-        await audit(me, 'user-update', { target: name, changes: did });
-        return json(200, { ok: true, user: pubUser(nu) });
-      }
-      if (method === 'DELETE') {
-        need(me, 'owner'); canTouch();
-        if (t.role === 'owner' && !t.disabled && await owners() < 2) fail(409, 'There must always be one active owner.');
-        await store.del('users/' + name); await audit(me, 'user-delete', { target: name });
-        return json(200, { ok: true });
-      }
-      fail(405, 'Not allowed.');
-    }
+    /* ================= owner ================= */
+    if (seg === 'owner') return ownerRoutes(req, me, parts, method);
 
-    /* --- audit log --- */
-    if (seg === 'audit' && method === 'GET') {
-      need(me, 'admin');
-      const limit = Math.min(300, Math.max(10, +url.searchParams.get('limit') || 120));
-      const months = [monthOf(now())]; const d = new Date(now()); d.setUTCMonth(d.getUTCMonth() - 1); months.push(d.toISOString().slice(0, 7));
-      let keys = []; for (const m of months) keys = keys.concat(await store.list(`audit/${m}/`));
-      keys = keys.sort().slice(-limit).reverse(); const out = [];
-      for (const k of keys) { const r = await store.get(k); if (r) out.push(r.value); }
-      return json(200, { events: out });
-    }
-
-    /* --- workspaces --- */
+    /* ================= workspaces ================= */
     if (seg === 'workspaces') {
       if (!parts[1]) {
         if (method === 'GET') {
-          const out = []; for (const k of await store.list('wsmeta/')) { const r = await store.get(k); if (r) { const { history, burst, lastSnapAt, ...m } = r.value; out.push(m); } }
+          const out = [];
+          if (me.isOwner) {
+            for (const k of await store.list('wsmeta/')) { const r = await store.get(k); if (!r) continue; const acl = (await store.get(aclKey(r.value.id)))?.value; const { history, burst, lastSnapAt, ...m } = r.value; out.push({ ...m, access: { level: 'owner', roleName: 'Owner' }, superadmin: acl ? acl.superadmin : '' }); }
+          } else {
+            for (const k of await store.list(`mem/${me.username}/`)) {
+              const id = k.split('/')[2]; const a = await accessFor(me, id);
+              if (!a) { await store.del(k); continue; }
+              const r = await store.get(metaKey(id)); if (!r) continue; const { history, burst, lastSnapAt, ...m } = r.value; out.push({ ...m, access: accessSummary(a) });
+            }
+          }
           return json(200, { workspaces: out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))) });
         }
         if (method === 'POST') {
-          need(me, 'admin'); const b = await readJson(req); const name = cleanName(b.name); if (!name) fail(400, 'Give the workspace a name.');
+          const b = await readJson(req); const name = cleanName(b.name); if (!name) fail(400, 'Give the workspace a name.');
+          if (!me.isOwner) { const st = await getSettings(); const mine = (await Promise.all((await store.list(`mem/${me.username}/`)).map(async k => (await store.get(k))?.value?.role))).filter(r => r === 'superadmin').length; if (mine >= st.maxWorkspaces) fail(403, `You can have up to ${st.maxWorkspaces} workspaces of your own. Delete one first, or ask the owner for more.`); }
           let model = emptyModel(); if (b.model) { model = cleanIncoming(b.model); const e = validateModel(model); if (e) fail(400, e); if (byteSize(model) > MAX_MODEL_BYTES) fail(413, 'That is too large.'); }
           const id = randomId(5).toLowerCase().replace(/[^a-z0-9]/g, 'x').padEnd(8, 'x').slice(0, 8);
           const ws = { id, name, rev: 1, createdAt: iso(now()), createdBy: me.username, updatedAt: iso(now()), updatedBy: me.username, model };
           const w = await store.put(wsKey(id), ws, { ifNew: true }); if (!w.ok) fail(409, 'Try again.');
+          await store.put(aclKey(id), { superadmin: me.username, members: {}, roles: defaultRoles(), createdAt: iso(now()) }, { ifNew: true });
+          await store.put(memKey(me.username, id), { role: 'superadmin', at: iso(now()) });
           await writeMeta(ws, { history: [] }); await audit(me, 'ws-create', { ws: id, wsName: name });
           return json(200, { ok: true, id, rev: 1, name });
         }
         fail(405, 'Not allowed.');
       }
       const id = parts[1], sub = parts[2] || '';
-      const roleOut = me.role;
+      const acc = await needAccess(me, id);
+      const proposer = canPropose(acc);
 
       if (!sub && method === 'GET') {
         const ws = (await readWs(id)).value;
-        if (me.role === 'editor') await noteBase(id, me.username, ws.rev);
-        return json(200, { ok: true, id, name: ws.name, rev: ws.rev, model: ws.model, role: roleOut, updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, mine: me.role === 'editor' ? await myState(id, me) : null,
-          openCount: RANK[me.role] >= RANK.admin ? (await store.list(`chg/${id}/open-`)).length : undefined });
+        if (proposer) await noteBase(id, me.username, ws.rev);
+        return json(200, { ok: true, id, name: ws.name, rev: ws.rev, model: ws.model, access: publicAccess(acc), updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, mine: proposer ? await myState(id, me) : null,
+          openCount: canApprove(acc) ? (await store.list(`chg/${id}/open-`)).length : undefined });
       }
       if (!sub && method === 'PATCH') {
-        need(me, 'admin'); const b = await readJson(req, 5000), name = cleanName(b.name); if (!name) fail(400, 'Give the workspace a name.');
+        needAdmin(acc); const b = await readJson(req, 5000), name = cleanName(b.name); if (!name) fail(400, 'Give the workspace a name.');
         const r = await updateWs(id, me, async ws => ({ noop: ws.name === name, model: ws.model, name, kind: 'rename', forceSnap: false }));
         await audit(me, 'ws-rename', { ws: id, wsName: name }); return json(200, { ok: true, rev: r.ws.rev });
       }
       if (!sub && method === 'DELETE') {
-        need(me, 'owner'); const ws = (await readWs(id)).value;
-        for (const p of [`chg/${id}/`, `chgmeta/${id}/`, `hist/${id}/`]) for (const k of await store.list(p)) await store.del(k);
-        await store.del(wsKey(id)); await store.del(metaKey(id)); await audit(me, 'ws-delete', { ws: id, wsName: ws.name });
+        if (!canDeleteWs(acc)) fail(403, 'Only the superadmin or the owner can delete a workspace.');
+        const ws = (await readWs(id)).value;
+        for (const p of [`chg/${id}/`, `chgmeta/${id}/`, `hist/${id}/`, `eb/${id}/`, `vli/${id}/`, `wsaudit/${id}/`, `invws/${id}/`]) for (const k of await store.list(p)) {
+          if (p === `vli/${id}/`) { const l = (await store.get(k))?.value; if (l) await store.del('vl/' + l.hash); }
+          if (p === `invws/${id}/`) { const l = (await store.get(k))?.value; if (l) { await store.del('inv/' + l.id); await store.del(`invem/${l.ek}/${l.id}`); } }
+          await store.del(k);
+        }
+        const acl = acc.acl; for (const u of [acc.acl.superadmin, ...Object.keys(acl.members)]) await store.del(memKey(u, id));
+        await store.del(wsKey(id)); await store.del(metaKey(id)); await store.del(aclKey(id)); await audit(me, 'ws-delete', { ws: id, wsName: ws.name });
         return json(200, { ok: true });
       }
       if (sub === 'meta' && method === 'GET') {
         const ws = (await readWs(id)).value;
         /* the poll must not fail because of a side detail: if reading the review state breaks, report the workspace version anyway */
         const soft = async f => { try { return await f(); } catch (e) { console.error('meta side read failed', e && e.stack || e); return undefined; } };
-        return json(200, { rev: ws.rev, updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, mine: me.role === 'editor' ? ((await soft(() => myState(id, me))) ?? { state: 'none' }) : null,
-          openCount: RANK[me.role] >= RANK.admin ? await soft(async () => (await store.list(`chg/${id}/open-`)).length) : undefined });
+        return json(200, { rev: ws.rev, updatedAt: ws.updatedAt, updatedBy: ws.updatedBy, access: publicAccess(acc), mine: proposer ? ((await soft(() => myState(id, me))) ?? { state: 'none' }) : null,
+          openCount: canApprove(acc) ? await soft(async () => (await store.list(`chg/${id}/open-`)).length) : undefined });
       }
 
-      /* direct save: admins and owners only */
+      /* direct save: admins, and members whose role does not need approval */
       if (!sub && method === 'PUT') {
-        need(me, 'admin'); const b = await readJson(req);
+        if (!canWriteDirect(acc)) fail(403, proposer ? 'Your changes are sent for approval, not saved directly.' : 'Your role does not allow changing this workspace.');
+        const b = await readJson(req);
         const model = cleanIncoming(b.model || {}); const e = validateModel(model); if (e) fail(400, e); if (byteSize(model) > MAX_MODEL_BYTES) fail(413, 'That is too large to save. The limit is about 4.5 MB per workspace.');
         let conflict = null;
         const r = await updateWs(id, me, async ws => {
           if (!b.force && b.baseRev !== ws.rev) { conflict = ws.rev; return { noop: true }; }
           if (JSON.stringify(ws.model) === JSON.stringify(model)) return { noop: true };
+          if (!isAdminLevel(acc)) { const bad = checkOps(cleanOps(diffModel(ws.model, model)), acc.perms); if (bad) fail(403, bad, { perm: true }); }
           return { model, kind: 'direct' };
         });
         if (conflict !== null) return json(200, { conflict: true, rev: conflict });
         return json(200, { ok: true, rev: r.ws.rev });
       }
 
-      /* editors: propose */
+      /* propose: members whose role needs approval */
       if (sub === 'proposal' && method === 'PUT') {
-        need(me, 'editor'); if (me.role !== 'editor') fail(400, 'Admins save directly.');
+        if (!proposer) fail(canWriteDirect(acc) ? 400 : 403, canWriteDirect(acc) ? 'You can save directly.' : 'Your role does not allow changing this workspace.');
         const b = await readJson(req); const model = cleanIncoming(b.model || {}); const e = validateModel(model); if (e) fail(400, e); if (byteSize(model) > MAX_MODEL_BYTES) fail(413, 'That is too large.');
         const ws = (await readWs(id)).value; const base = await modelAtRev(ws, b.baseRev);
         if (!base) return json(200, { stale: true, rev: ws.rev, error: 'The version you started from is no longer available. Reload to continue from the current version.' });
-        const ops = diffModel(base, model).filter(o => !(o.k === 'entry' && o.op === 'edit' && o.fields.length === 0));
+        const ops = cleanOps(diffModel(base, model));
+        const bad = checkOps(ops, acc.perms); if (bad) fail(403, bad, { perm: true });
         const h = opsHash(ops), cm = (await store.get(`chgmeta/${id}/${me.username}`))?.value;
         if (!ops.length) { await store.del(openKey(id, me.username)); await store.del(`chgmeta/${id}/${me.username}`); return json(200, { ok: true, rev: ws.rev, count: 0, mine: { state: 'none' } }); }
         if (cm && cm.rejected && cm.hash === h) return json(200, { ok: true, rev: ws.rev, count: ops.length, mine: await myState(id, me), blocked: true });
@@ -376,15 +677,15 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
         return json(200, { ok: true, rev: ws.rev, count: ops.length, mine: await myState(id, me) });
       }
       if (sub === 'rebase' && method === 'POST') {
-        need(me, 'editor'); if (me.role !== 'editor') fail(400, 'Admins do not need this.');
+        if (!proposer) fail(400, 'You do not need this.');
         const b = await readJson(req); const ws = (await readWs(id)).value;
         if (b.discard) { await store.del(openKey(id, me.username)); await store.del(`chgmeta/${id}/${me.username}`); return json(200, { ok: true, rev: ws.rev, model: ws.model, conflicts: [], mine: { state: 'none' } }); }
         const model = cleanIncoming(b.model || {}); const e = validateModel(model); if (e) fail(400, e);
         const base = await modelAtRev(ws, b.baseRev);
         if (!base) return json(200, { ok: true, rev: ws.rev, model: ws.model, conflicts: [{ i: -1, reason: 'Your earlier starting point was no longer available, so your unsaved changes could not be carried over.' }], mine: { state: 'none' } });
-        const mineOps = diffModel(base, model).filter(o => !(o.k === 'entry' && o.op === 'edit' && o.fields.length === 0));
+        const mineOps = cleanOps(diffModel(base, model));
         const r = applyOps(ws.model, mineOps);
-        const ops2 = diffModel(ws.model, r.model).filter(o => !(o.k === 'entry' && o.op === 'edit' && o.fields.length === 0));
+        const ops2 = cleanOps(diffModel(ws.model, r.model));
         await noteBase(id, me.username, ws.rev);
         const t = iso(now());
         if (ops2.length) {
@@ -397,23 +698,24 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
 
       /* review */
       if (sub === 'changes' && !parts[3] && method === 'GET') {
-        if (RANK[me.role] >= RANK.admin) { const open = await openRequests(id); return json(200, { open: open.map(crSummary), decided: (await listDecided(id)).map(crSummary) }); }
+        if (canApprove(acc)) { const open = await openRequests(id); return json(200, { open: open.map(crSummary), decided: (await listDecided(id)).map(crSummary) }); }
         const mine = (await store.get(openKey(id, me.username)))?.value;
         return json(200, { open: mine ? [crSummary(mine)] : [], decided: (await listDecided(id, 100)).filter(c => c.author === me.username).slice(0, 10).map(crSummary) });
       }
       if (sub === 'changes' && parts[3] && !parts[4] && method === 'GET') {
-        need(me, 'editor'); const cid = parts[3];
+        const cid = parts[3];
         for (const c of await openRequests(id)) if (c.id === cid) {
-          if (RANK[me.role] < RANK.admin && c.author !== me.username) fail(403, 'Your role does not allow that.');
+          if (!canApprove(acc) && c.author !== me.username) fail(403, 'Your role does not allow that.');
           const ws = (await readWs(id)).value; const dry = applyOps(ws.model, c.ops);
           return json(200, { change: crFull(c), preview: { applied: dry.applied, already: dry.already, conflicts: dry.conflicts }, view: buildView(ws.model, dry.model, c.ops), headRev: ws.rev });
         }
-        need(me, 'admin');
+        if (!canApprove(acc)) fail(404, 'No such change request.');
         const dec = (await listDecided(id, 200)).find(c => c.id === cid); if (dec) return json(200, { change: crFull(dec) });
         fail(404, 'No such change request.');
       }
       if (sub === 'changes' && parts[3] && parts[4] && method === 'POST') {
         const cid = parts[3], act = parts[4]; const b = await readJson(req, 10_000);
+        if (act !== 'withdraw' && !canApprove(acc)) fail(403, 'Your role does not allow approving or rejecting changes.');
         const open = (await openRequests(id)).find(c => c.id === cid); if (!open) fail(404, 'That change request is no longer open.');
         const decided = async (status, extra = {}) => {
           const rec = { ...open, status, decidedBy: me.username, decidedAt: iso(now()), comment: cleanName(b.comment, 500), ...extra };
@@ -422,10 +724,10 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
           return rec;
         };
         if (act === 'withdraw') {
-          if (open.author !== me.username && RANK[me.role] < RANK.admin) fail(403, 'Only the author can withdraw this.');
+          if (open.author !== me.username && !canApprove(acc)) fail(403, 'Only the author can withdraw this.');
           await decided('withdrawn'); await audit(me, 'change-withdraw', { ws: id, wsName: open.wsName, author: open.author }); return json(200, { ok: true });
         }
-        need(me, 'admin');
+        if (!canApprove(acc)) fail(403, 'Your role does not allow approving or rejecting changes.');
         if (act === 'reject') {
           await decided('rejected'); await store.put(`chgmeta/${id}/${open.author}`, { rejected: true, hash: open.hash, comment: cleanName(b.comment, 500), by: me.username, at: iso(now()), count: open.ops.length });
           await audit(me, 'change-reject', { ws: id, wsName: open.wsName, author: open.author, summary: open.summary, comment: cleanName(b.comment, 500) });
@@ -451,14 +753,237 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey } = 
 
       /* history */
       if (sub === 'history' && method === 'GET') {
-        need(me, 'admin'); const meta = (await store.get(metaKey(id)))?.value || {}; const ws = (await readWs(id)).value;
+        needAdmin(acc); const meta = (await store.get(metaKey(id)))?.value || {}; const ws = (await readWs(id)).value;
         return json(200, { current: { rev: ws.rev, at: ws.updatedAt, by: ws.updatedBy }, history: [...(meta.history || [])].sort((a, b) => b.rev - a.rev) });
       }
       if (sub === 'restore' && method === 'POST') {
-        need(me, 'admin'); const b = await readJson(req, 5000); const rev = +b.rev; const snap = await store.get(histKey(id, rev)); if (!snap) fail(404, 'That version is no longer available.');
+        needAdmin(acc); const b = await readJson(req, 5000); const rev = +b.rev; const snap = await store.get(histKey(id, rev)); if (!snap) fail(404, 'That version is no longer available.');
         const r = await updateWs(id, me, async () => ({ model: snap.value.model, kind: 'restore', forceSnap: true }));
         await audit(me, 'ws-restore', { ws: id, restoredRev: rev, rev: r.ws.rev }); return json(200, { ok: true, rev: r.ws.rev });
       }
+      if (sub === 'audit' && method === 'GET') {
+        needAdmin(acc); const limit = Math.min(300, Math.max(10, +url.searchParams.get('limit') || 120));
+        const keys = (await store.list(`wsaudit/${id}/`)).slice(-limit).reverse(); const out = [];
+        for (const k of keys) { const r = await store.get(k); if (r) out.push(r.value); }
+        return json(200, { events: out });
+      }
+
+      /* ---- people, roles, invitations ---- */
+      if (sub === 'access' && method === 'GET') {          // everything the admin page needs in one call
+        needAdmin(acc); const acl = acc.acl; const members = [];
+        const sup = await getUser(acl.superadmin); members.push({ username: acl.superadmin, displayName: sup ? sup.displayName : acl.superadmin, email: sup ? sup.email : '', role: 'superadmin', roleName: 'Superadmin' });
+        for (const [u, rid] of Object.entries(acl.members)) { const x = await getUser(u); members.push({ username: u, displayName: x ? x.displayName : u, email: x ? x.email : '', role: rid, roleName: roleLabel(acl, rid), disabled: !!(x && x.disabled) }); }
+        const roles = Object.entries(acl.roles).map(([rid, r]) => ({ id: rid, name: r.name, perms: cleanPerms(r.perms), members: Object.values(acl.members).filter(x => x === rid).length }));
+        const invites = [], links = [];
+        for (const k of await store.list(`invws/${id}/`)) { const x = (await store.get(k))?.value; if (!x) continue; const inv = (await store.get('inv/' + x.id))?.value; if (inv && inv.exp > now()) invites.push({ id: inv.id, email: inv.email, role: inv.role, roleName: roleLabel(acl, inv.role), by: inv.by, at: inv.at, exp: iso(inv.exp) }); }
+        for (const k of await store.list(`vli/${id}/`)) { const l = (await store.get(k))?.value; if (l && l.exp > now()) links.push({ id: l.id, email: l.email, by: l.by, at: l.at, exp: iso(l.exp) }); }
+        return json(200, { ok: true, me: publicAccess(acc), superadmin: acl.superadmin, members, roles, invites, links });
+      }
+      if (sub === 'roles') {
+        needAdmin(acc);
+        if (!parts[3] && method === 'POST') {
+          const b = await readJson(req, 5000); const name = cleanRoleName(b.name); if (!name) fail(400, 'Give the role a name.');
+          let rid = ''; await mutateAcl(id, acl => {
+            if (Object.keys(acl.roles).length >= MAX_ROLES) fail(400, `A workspace can have up to ${MAX_ROLES} roles.`);
+            if (Object.values(acl.roles).some(r => r.name.toLowerCase() === name.toLowerCase()) || name.toLowerCase() === 'admin' || name.toLowerCase() === 'superadmin') fail(409, 'A role with that name already exists.');
+            rid = 'r' + randomId(4).toLowerCase().replace(/[^a-z0-9]/g, 'x'); acl.roles[rid] = { name, perms: cleanPerms(b.perms) };
+          });
+          await audit(me, 'role-create', { ws: id, wsName: (await readWs(id)).value.name, role: name }); return json(200, { ok: true, id: rid });
+        }
+        const rid = parts[3];
+        if (rid && method === 'PATCH') {
+          const b = await readJson(req, 5000);
+          await mutateAcl(id, acl => {
+            const r = acl.roles[rid]; if (!r) fail(404, 'No such role.');
+            if (b.name !== undefined) { const name = cleanRoleName(b.name); if (!name) fail(400, 'Give the role a name.'); if (Object.entries(acl.roles).some(([k, x]) => k !== rid && x.name.toLowerCase() === name.toLowerCase()) || ['admin', 'superadmin'].includes(name.toLowerCase())) fail(409, 'A role with that name already exists.'); r.name = name; }
+            if (b.perms !== undefined) r.perms = cleanPerms(b.perms);
+          });
+          await audit(me, 'role-update', { ws: id, wsName: (await readWs(id)).value.name, role: roleLabel((await aclOf(id)), rid) }); return json(200, { ok: true });
+        }
+        if (rid && method === 'DELETE') {
+          let name = ''; await mutateAcl(id, acl => {
+            const r = acl.roles[rid]; if (!r) fail(404, 'No such role.');
+            const n = Object.values(acl.members).filter(x => x === rid).length; if (n) fail(409, `${n} ${n === 1 ? 'person has' : 'people have'} this role. Give them another role first.`);
+            name = r.name; delete acl.roles[rid];
+          });
+          await audit(me, 'role-delete', { ws: id, wsName: (await readWs(id)).value.name, role: name }); return json(200, { ok: true });
+        }
+        fail(405, 'Not allowed.');
+      }
+      if (sub === 'members') {
+        const target = normUser(parts[3]);
+        if (target && method === 'PATCH') {
+          needAdmin(acc); const b = await readJson(req, 5000); const acl = acc.acl; const cur = acl.superadmin === target ? 'superadmin' : acl.members[target];
+          if (!cur) fail(404, 'That person is not in this workspace.');
+          if (target === me.username && !me.isOwner) fail(403, 'You cannot change your own role.');
+          const next = String(b.role || ''); if (next !== 'admin' && !acl.roles[next]) fail(400, 'Choose a role.');
+          const why = roleChangeProblem(acc, cur, next); if (why) fail(403, why);
+          if (cur === next) return json(200, { ok: true });
+          await addMember(id, target, next); await store.del(openKey(id, target)); await store.del(`chgmeta/${id}/${target}`);
+          await audit(me, 'member-role', { ws: id, wsName: (await readWs(id)).value.name, target, role: roleLabel(acl, next) }); return json(200, { ok: true });
+        }
+        if (target && method === 'DELETE') {
+          needAdmin(acc); const acl = acc.acl; const cur = acl.superadmin === target ? 'superadmin' : acl.members[target];
+          if (!cur) fail(404, 'That person is not in this workspace.');
+          if (cur === 'superadmin') fail(403, 'The superadmin cannot be removed. Hand the workspace over first.');
+          if (target === me.username) fail(403, 'Use "Leave this workspace" instead.');
+          if (cur === 'admin' && acc.level === 'admin') fail(403, 'Only the superadmin can remove an admin.');
+          await dropMember(id, target); await audit(me, 'member-remove', { ws: id, wsName: (await readWs(id)).value.name, target }); return json(200, { ok: true });
+        }
+        fail(405, 'Not allowed.');
+      }
+      if (sub === 'leave' && method === 'POST') {
+        if (acc.level === 'owner' || acc.level === 'superadmin') fail(400, acc.level === 'owner' ? 'The owner does not belong to workspaces; nothing to leave.' : 'Hand the workspace to someone else first, or delete it.');
+        await dropMember(id, me.username); await audit(me, 'member-leave', { ws: id, wsName: (await readWs(id)).value.name }); return json(200, { ok: true });
+      }
+      if (sub === 'transfer' && method === 'POST') {
+        if (!canAppoint(acc)) fail(403, 'Only the superadmin or the owner can hand the workspace over.');
+        const b = await readJson(req, 5000); const to = normUser(b.to); const acl = acc.acl;
+        if (!to || !acl.members[to]) fail(400, 'Choose someone who already has access to this workspace.');
+        const old = acl.superadmin; const dest = await getUser(to); if (!dest || dest.disabled) fail(400, 'That account cannot take over.');
+        await mutateAcl(id, a => { delete a.members[to]; a.members[old] = 'admin'; a.superadmin = to; });
+        await store.put(memKey(to, id), { role: 'superadmin', at: iso(now()) }); await store.put(memKey(old, id), { role: 'admin', at: iso(now()) });
+        await audit(me, 'ws-transfer', { ws: id, wsName: (await readWs(id)).value.name, target: to, from: old }); return json(200, { ok: true });
+      }
+      if (sub === 'invites') {
+        needAdmin(acc);
+        if (!parts[3] && method === 'POST') {
+          const b = await readJson(req, 5000); const email = normEmail(b.email); if (!validEmail(email)) fail(400, 'Enter a valid email address.');
+          const acl = acc.acl; const wsName = (await readWs(id)).value.name; const kind = String(b.role || '');
+          const isLink = kind === 'link';
+          if (!isLink && kind !== 'admin' && !acl.roles[kind]) fail(400, 'Choose a role.');
+          if (kind === 'admin' && !canAppoint(acc)) fail(403, 'Only the superadmin can invite someone as an admin.');
+          if (!me.isOwner) { const w = await hit(`rl/inv/${me.username}`, 40, 24 * 3600_000); if (w) fail(429, 'You have sent many invitations today. Try again later.'); }
+          const link = base => `${siteUrl(req)}/${base}`;
+          if (isLink) {
+            const token = randomId(24), lid = randomId(5).toLowerCase().replace(/[^a-z0-9]/g, 'x');
+            const rec = { id: lid, ws: id, email, by: me.username, at: iso(now()), exp: now() + LINK_MS, hash: sha256hex(token) };
+            await store.put('vl/' + rec.hash, rec); await store.put(`vli/${id}/${lid}`, rec);
+            const sent = await deliver(email, 'viewlink', { by: me.displayName, ws: wsName, link: link('#view=' + token) });
+            await audit(me, 'invite-link', { ws: id, wsName, target: email }); return json(200, { ok: true, status: 'link', manual: !sent.sent, link: sent.sent ? undefined : link('#view=' + token) });
+          }
+          const existing = await userByEmail(email);
+          if (existing && existing.pw && existing.emailVerified) {
+            if (existing.username === acl.superadmin || acl.members[existing.username]) fail(409, 'That person already has access to this workspace.');
+            await addMember(id, existing.username, kind);
+            const sent = await deliver(email, 'added', { by: me.displayName, ws: wsName, role: roleLabel(acl, kind), link: siteUrl(req) });
+            await audit(me, 'member-add', { ws: id, wsName, target: existing.username, role: roleLabel(acl, kind) }); return json(200, { ok: true, status: 'added', manual: !sent.sent });
+          }
+          for (const k of await store.list(`invem/${emailKey(email)}/`)) { const ref = (await store.get(k))?.value; const old = ref && (await store.get('inv/' + ref.id))?.value; if (old && old.ws === id) { await store.del('inv/' + old.id); await store.del(k); await store.del(`invws/${id}/${old.id}`); } }
+          const token = randomId(24), iid = randomId(5).toLowerCase().replace(/[^a-z0-9]/g, 'x');
+          const rec = { id: iid, ws: id, email, role: kind, by: me.username, byName: me.displayName, at: iso(now()), exp: now() + INVITE_MS, hash: sha256hex(token) };
+          await store.put('inv/' + iid, rec); await store.put(`invem/${emailKey(email)}/${iid}`, { id: iid }); await store.put(`invws/${id}/${iid}`, { id: iid, ek: emailKey(email) });
+          const full = `${iid}.${token}`; const lk = link('#invite=' + full);
+          const sent = await deliver(email, 'invite', { by: me.displayName, ws: wsName, role: roleLabel(acl, kind), link: lk });
+          await audit(me, 'invite', { ws: id, wsName, target: email, role: roleLabel(acl, kind) }); return json(200, { ok: true, status: 'invited', manual: !sent.sent, link: sent.sent ? undefined : lk });
+        }
+        if (parts[3] && method === 'DELETE') {
+          const iid = parts[3]; const inv = (await store.get('inv/' + iid))?.value;
+          if (inv && inv.ws === id) { await store.del('inv/' + iid); await store.del(`invem/${emailKey(inv.email)}/${iid}`); await store.del(`invws/${id}/${iid}`); await audit(me, 'invite-revoke', { ws: id, target: inv.email }); return json(200, { ok: true }); }
+          const l = (await store.get(`vli/${id}/${iid}`))?.value;
+          if (l) { await store.del('vl/' + l.hash); await store.del(`vli/${id}/${iid}`); await audit(me, 'link-revoke', { ws: id, target: l.email }); return json(200, { ok: true }); }
+          fail(404, 'No such invitation.');
+        }
+        fail(405, 'Not allowed.');
+      }
+    }
+    fail(404, 'Not found.');
+  }
+
+  /* invitation / link tokens: "<id>.<secret>" and "<secret>"; only a hash of the secret is stored */
+  async function invitePeek(token) {
+    const s = String(token || ''); const i = s.indexOf('.'); if (i < 1) return null;
+    const rec = (await store.get('inv/' + s.slice(0, i)))?.value; if (!rec || rec.exp < now() || !safeEqual(rec.hash, sha256hex(s.slice(i + 1)))) return null;
+    return rec;
+  }
+  async function linkPeek(token) {
+    const s = String(token || ''); if (s.length < 20 || s.length > 80) return null;
+    const rec = (await store.get('vl/' + sha256hex(s)))?.value; if (!rec || rec.exp < now()) return null;
+    return (await store.get(aclKey(rec.ws))) ? rec : null;
+  }
+
+  /* ---------------- the owner's pages ---------------- */
+  async function ownerRoutes(req, me, parts, method) {
+    needOwner(me); const sub = parts[1] || '', url = new URL(req.url);
+    const ownersLeft = async (except) => (await allUsers()).filter(u => u.isOwner && !u.disabled && u.username !== except).length;
+    if (sub === 'overview' && method === 'GET') {
+      const users = await allUsers(); const st = await getSettings();
+      return json(200, { ok: true, accounts: users.filter(u => u.pw).length, pending: users.filter(u => !u.pw).length, workspaces: (await store.list('wsmeta/')).length, outbox: (await store.list('outbox/')).length,
+        mail: mailer ? { kind: mailer.kind, from: mailer.from } : null, settings: st, siteUrl: siteUrl(req) });
+    }
+    if (sub === 'settings' && method === 'PUT') {
+      const b = await readJson(req, 2000); const cur = await getSettings();
+      const next = { signup: ['open', 'invite', 'closed'].includes(b.signup) ? b.signup : cur.signup, maxWorkspaces: Number.isInteger(b.maxWorkspaces) && b.maxWorkspaces >= 1 && b.maxWorkspaces <= 100 ? b.maxWorkspaces : cur.maxWorkspaces };
+      await store.put('meta/settings', next); await audit(me, 'settings', { detail: `sign-up ${next.signup}, ${next.maxWorkspaces} workspaces each` }); return json(200, { ok: true, settings: next });
+    }
+    if (sub === 'accounts') {
+      if (!parts[2] && method === 'GET') {
+        const users = await allUsers(); const out = [];
+        for (const u of users) {
+          if (!u.pw && now() - new Date(u.createdAt).getTime() > 7 * 24 * 3600_000) { await store.del(userKey(u.username)); if (u.email) await store.del('emailidx/' + emailKey(u.email)); await store.del('vc/' + u.username); continue; }
+          const mem = (await store.list(`mem/${u.username}/`)).length;
+          out.push({ ...pubUser(u), pending: !u.pw, disabled: !!u.disabled, twofa: !!(u.totp && u.totp.on), workspaces: mem, legacyRole: u.legacyRole || '' });
+        }
+        return json(200, { accounts: out.sort((a, b) => (b.isOwner - a.isOwner) || a.username.localeCompare(b.username)) });
+      }
+      if (!parts[2] && method === 'POST') {
+        const b = await readJson(req, 5000); const email = normEmail(b.email); if (!validEmail(email)) fail(400, 'Enter a valid email address.');
+        if (await userByEmail(email)) fail(409, 'That address already has an account.');
+        const p = pwProblem(b.password, email.split('@')[0]); if (p) fail(400, p);
+        const acct = await createAccount({ email, displayName: b.displayName || email.split('@')[0], createdBy: me.username, extra: { isOwner: b.isOwner === true } });
+        if (!(await claimEmail(acct, email))) { await store.del(userKey(acct.username)); fail(409, 'That address already has an account.'); }
+        const nu = { ...acct, pw: await hashPassword(b.password), emailVerified: true, mustChange: true }; await putUser(nu); await attachInvites(nu);
+        await audit(me, 'user-create', { target: nu.username }); return json(200, { ok: true, user: pubUser(nu) });
+      }
+      const name = normUser(parts[2]); const t = name ? await getUser(name) : null; if (!t) fail(404, 'No such account.');
+      if (method === 'PATCH') {
+        const b = await readJson(req, 5000); const nu = { ...t }; const did = []; const self = t.username === me.username;
+        if (b.disabled !== undefined && !!b.disabled !== !!t.disabled) { if (self) fail(403, 'You cannot disable yourself.'); if (b.disabled && t.isOwner && await ownersLeft(t.username) < 1) fail(409, 'There must always be one active owner.'); nu.disabled = !!b.disabled; nu.tv = (nu.tv || 0) + 1; did.push(b.disabled ? 'disabled' : 'enabled'); }
+        if (b.isOwner !== undefined && !!b.isOwner !== !!t.isOwner) { if (self) fail(403, 'You cannot change your own owner status.'); if (!b.isOwner && await ownersLeft(t.username) < 1) fail(409, 'There must always be one active owner.'); nu.isOwner = !!b.isOwner; did.push(b.isOwner ? 'made owner' : 'owner removed'); }
+        if (b.displayName !== undefined) { nu.displayName = cleanName(b.displayName, 60) || nu.username; did.push('name'); }
+        if (b.password !== undefined) { const p = pwProblem(b.password, nu.username); if (p) fail(400, p); nu.pw = await hashPassword(b.password); nu.mustChange = true; nu.tv = (nu.tv || 0) + 1; did.push('password reset'); }
+        if (b.reset2fa) { delete nu.totp; delete nu.rc; nu.tv = (nu.tv || 0) + 1; did.push('2FA reset'); }
+        if (b.verifyEmail && nu.email && !nu.emailVerified) { nu.emailVerified = true; did.push('email marked verified'); }
+        await putUser(nu); await audit(me, 'user-update', { target: name, changes: did }); return json(200, { ok: true, user: pubUser(nu) });
+      }
+      if (method === 'DELETE') {
+        if (t.username === me.username) fail(403, 'You cannot delete yourself.');
+        if (t.isOwner && !t.disabled && await ownersLeft(t.username) < 1) fail(409, 'There must always be one active owner.');
+        let moved = 0;
+        for (const k of await store.list(`mem/${t.username}/`)) {
+          const wid = k.split('/')[2]; const acl = await aclOf(wid);
+          if (acl && acl.superadmin === t.username) { await mutateAcl(wid, a => { a.superadmin = me.username; delete a.members[me.username]; }); await store.put(memKey(me.username, wid), { role: 'superadmin', at: iso(now()) }); moved++; }
+          else if (acl) await mutateAcl(wid, a => { delete a.members[t.username]; });
+          await store.del(k); await store.del(openKey(wid, t.username)); await store.del(`chgmeta/${wid}/${t.username}`); await store.del(ebKey(wid, t.username));
+        }
+        await store.del(userKey(t.username)); if (t.email) await store.del('emailidx/' + emailKey(t.email)); await store.del('vc/' + t.username);
+        await audit(me, 'user-delete', { target: name, workspacesTakenOver: moved }); return json(200, { ok: true, workspacesTakenOver: moved });
+      }
+      fail(405, 'Not allowed.');
+    }
+    if (sub === 'workspaces' && method === 'GET') {
+      const out = [];
+      for (const k of await store.list('wsmeta/')) { const r = await store.get(k); if (!r) continue; const acl = (await store.get(aclKey(r.value.id)))?.value; const { history, burst, lastSnapAt, ...m } = r.value; out.push({ ...m, superadmin: acl ? acl.superadmin : '', members: acl ? Object.keys(acl.members).length : 0, openRequests: (await store.list(`chg/${r.value.id}/open-`)).length }); }
+      return json(200, { workspaces: out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))) });
+    }
+    if (sub === 'outbox') {
+      if (!parts[2] && method === 'GET') { const out = []; for (const k of (await store.list('outbox/')).reverse()) { const r = await store.get(k); if (r) out.push({ id: k.slice(7), ...r.value }); } return json(200, { messages: out }); }
+      if (parts[2] && method === 'DELETE') { await store.del('outbox/' + parts[2]); return json(200, { ok: true }); }
+      if (!parts[2] && method === 'DELETE') { for (const k of await store.list('outbox/')) await store.del(k); return json(200, { ok: true }); }
+    }
+    if (sub === 'testmail' && method === 'POST') {
+      const b = await readJson(req, 2000); const to = normEmail(b.to || me.email); if (!validEmail(to)) fail(400, 'Enter a valid email address.');
+      if (!mailer) return json(200, { ok: false, error: 'No mail service is configured. Set RESEND_API_KEY (or BREVO_API_KEY) in Netlify and redeploy.' });
+      const r = await mailer.send({ to, subject: 'Orbweave test message', text: 'If you can read this, Orbweave can send email.' });
+      return json(200, { ok: r.sent, error: r.error });
+    }
+    if (sub === 'audit' && method === 'GET') {
+      const limit = Math.min(300, Math.max(10, +url.searchParams.get('limit') || 150));
+      const months = [monthOf(now())]; const d = new Date(now()); d.setUTCMonth(d.getUTCMonth() - 1); months.push(d.toISOString().slice(0, 7));
+      let keys = []; for (const m of months) keys = keys.concat(await store.list(`audit/${m}/`));
+      keys = keys.sort().slice(-limit).reverse(); const out = [];
+      for (const k of keys) { const r = await store.get(k); if (r) out.push(r.value); }
+      return json(200, { events: out });
     }
     fail(404, 'Not found.');
   }

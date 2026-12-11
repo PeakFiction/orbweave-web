@@ -49,7 +49,7 @@ Check: the list shows `.gitignore .node-version README.md SETUP.md netlify netli
 )
 ```
 
-Check: the end of the output reads `changes: 16 passed` and `server: 26 passed`. The temporary folder is deleted afterwards.
+Check: the output ends with lines reading `5 passed` (viewpoints), `qr: 5 passed`, `changes: 27 passed`, `diffview: 5 passed`, `server: 44 passed` and `function: 1 passed`, and nothing reads FAIL or an error. The temporary folder is deleted afterwards.
 
 ## 4. Push to GitHub
 
@@ -95,15 +95,24 @@ printf '' | pbcopy
 
 Variables only reach the app after a new deploy: **Deploys**, **Trigger deploy**, **Deploy project** (wording may differ slightly), and wait until it says Published. Variables written in `netlify.toml` would not reach the function; that is why they are set in the UI.
 
+Optional now or later, to send real email (otherwise messages go to the Outbox on the Owner page and you pass the codes and links on by hand): add `RESEND_API_KEY` (or `BREVO_API_KEY`), and `MAIL_FROM` if you have a verified sender. Without your own domain, Resend only delivers to the address of your own Resend account, so it is no use for inviting other people. See `README.md` for the table.
+
+**Never change `SESSION_SECRET` after people have set up two-step verification.** It encrypts their authenticator secrets; a new value locks everyone out of sign-in until the owner resets each person.
+
 Check: open your site's address (`https://<name>.netlify.app`). You see **Set up Orbweave** with a setup key field. If you see "Server problem" with a message about `SESSION_SECRET`, the variable or the redeploy is missing.
 
 ## 7. Create the owner
 
-On the Set up screen enter the setup key from step 6, a username (lower-case letters, digits, `.`, `-`, `_`), your name and a password of at least 12 characters. You are signed in as **owner**.
+On the Set up screen enter the setup key from step 6, a username (lower-case letters, digits, `.`, `-`, `_`), your name, **your email address** and a password of at least 12 characters. The next screen asks you to scan a QR code with an authenticator app (any TOTP app), type the 6-digit code, and then shows **eight recovery codes**. Save those codes in a password manager before continuing: each works once and they are the way back in if you lose the phone.
 
-Then: **Create a workspace…**, choose Classic or Enterprise, name it. **Account** (the round button bottom-left) **Users…** creates the others: a random temporary password is shown once, to give to that person; they choose their own at first sign-in.
+You are now signed in as **owner**. Two-step verification is required for everyone, you included. The owner account cannot be deleted.
 
-Optional hardening: delete the `SETUP_KEY` variable afterwards and redeploy. Setup is already refused once an owner exists.
+- **Create a workspace…**: choose Classic or Enterprise and name it. Whoever creates a workspace is its **superadmin**.
+- **Account** (round button, bottom-left) has the **Owner page** (accounts, every workspace, sign-up mode, Outbox, activity), the workspace's admin page (people, roles, activity, versions), and your own security settings.
+- **Sign-up mode** (Owner page, Overview): **invite only** is the default. **Open** lets anyone with the address create an account and workspaces, up to the limit you set per person; there is no CAPTCHA.
+- **Without a mail service**, sign-up codes, invitations and password resets are not emailed: they appear in **Owner page → Outbox** for you to copy and send by hand.
+
+Optional hardening: delete the `SETUP_KEY` variable afterwards and redeploy. Setup is already refused once an owner exists. Keep a copy anyway if you want the owner recovery below.
 
 ## 8. Switch off preview deploys
 
@@ -136,6 +145,33 @@ cd /Users/muhammad.sakhran/Documents/orbweave-web && git add -A && git commit -m
 
 Netlify builds the push by itself. Check: **Deploys** shows a new deploy that reaches Published, and then reloading the site (Cmd+Shift+R) shows the new version. Data (users, workspaces) is kept: it lives in Netlify Blobs, not in the files.
 
+## Upgrading a site that runs the first version (username and role only)
+
+Push the new files as described above. Nothing is deleted; on the first request after the deploy the server converts the old data once:
+
+- Your old owner account stays the owner. Each old admin, editor and viewer becomes a member of every existing workspace with the matching role; the owner is the superadmin of those workspaces.
+- **Everyone must set up two-step verification at their next sign-in** (same username and password as before), and must then **add and confirm an email address** before anything else opens.
+- With **no mail service** the confirmation code for an address is not emailed. For the owner, the setup key confirms the address on the spot. For everyone else the code appears in **Owner page → Outbox** for you to pass on.
+- Set `SESSION_SECRET` and `SETUP_KEY` as before and do not change `SESSION_SECRET` afterwards.
+- This conversion was tested against fabricated old data in the test suite, not against your real site. If you have data you cannot lose, export CSV or ArchiMate XML of each workspace first (Settings → Workspace).
+
+## If the owner is locked out
+
+You lost the phone and the recovery codes. The setup key proves you control the site and resets the owner's password and two-step verification. Run this in Terminal (it asks for each value without showing or storing the key and password; replace the address with your site's):
+
+```
+(
+  printf 'Site address, like https://yourname.netlify.app: '; read -r U
+  printf 'Owner username: '; read -r N
+  printf 'Setup key: '; read -rs K; echo
+  printf 'New password (12+ characters): '; read -rs P; echo
+  U="$U" N="$N" K="$K" P="$P" node -e 'fetch(process.env.U.replace(/\/$/,"")+"/api/recover",{method:"POST",headers:{"x-orbweave":"1","content-type":"application/json"},body:JSON.stringify({setupKey:process.env.K,username:process.env.N,password:process.env.P})}).then(async r=>console.log(r.status,await r.text()))'
+  unset K P
+)
+```
+
+Check: it prints `200 {"ok":true}`. Then sign in with the new password and set up the authenticator again. A wrong key prints 403; five wrong tries from one address lock that address for a while. Not tried against a hosted site: the same route is covered by the automated tests.
+
 ## If something goes wrong
 
 - **"Netlify Blobs has generated an internal error (Failed to decode token: Token expired)"**: fixed in the update that builds the storage client for every request. If you still see it, the site is running an older deploy: check Deploys shows the newest push as Published.
@@ -144,5 +180,7 @@ Netlify builds the push by itself. Check: **Deploys** shows a new deploy that re
 
 - **"Server problem" on the first screen**: `SESSION_SECRET` missing, shorter than 32 characters, or the redeploy did not happen.
 - **"Set the SETUP_KEY environment variable"**: same for `SETUP_KEY` (16 characters or more).
-- **A person is locked out**: wait 15 minutes, or an admin resets their password in Users.
-- **Lost owner password**: create a second owner (Users) right after setup so that one lost password never locks you out. Another owner resets the first one's password. If there is only one owner and the password is lost, the last resort is to remove the stored records `users/<yourname>` and `meta/owner` from the site's Netlify Blobs store (name: `orbweave`); the Set up screen then returns and the setup key creates a new owner, and workspaces are kept. This guide could not verify where the Netlify UI exposes Blobs data for editing; the Netlify CLI or support can do it if the UI does not.
+- **A person is locked out**: wait 15 minutes. A person who lost their authenticator uses a recovery code at sign-in, or the owner resets their two-step verification (Owner page → Accounts). A forgotten password is reset from the sign-in screen by email code.
+- **Lost owner password or authenticator, and no recovery codes**: use the owner recovery above. It needs `SETUP_KEY` to still be set in Netlify.
+- **No email arrives**: either no mail service is set (read the messages in Owner page → Outbox), or the provider refused it. Owner page → Overview → Email shows which provider is in use and has a test button. Resend without your own verified domain only delivers to your own Resend account address.
+- **Everyone suddenly fails two-step sign-in**: `SESSION_SECRET` was changed. Put the old value back and redeploy.

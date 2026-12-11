@@ -1,89 +1,129 @@
-import { launch, newPage, sleep, typeInto, ready, SHOTS } from './lib.mjs';
-const L = await launch(); const errors = []; let fails = 0;
-const ok = (c, m) => { console.log(c ? 'ok  ' : 'FAIL', m); if (!c) fails++; };
-const PW = 'correct horse battery';
-async function login(page, u, p) { await page.goto(L.base + '/'); await ready(page, '#login #l-form'); await typeInto(page, '#l-u', u); await typeInto(page, '#l-p', p); await page.click('#l-go'); }
-async function forced(page, cur, next) { await ready(page, '#l-cur'); await typeInto(page, '#l-cur', cur); await typeInto(page, '#l-n1', next); await typeInto(page, '#l-n2', next); await page.click('#l-go'); }
+import { boot, sleep, typeInto, ready, enroll, PW, codeAt } from './setup.mjs';
+import { SHOTS } from './lib.mjs';
+let fails = 0; const ok = (c, m) => { console.log(c ? 'ok  ' : 'FAIL', m); if (!c) fails++; };
+const L = await boot(); const owner = L.owner;
+if (process.env.TRACE) { const orig = L.page; L.page = async () => { const p = await orig(); p.on('response', async r => { if (r.url().includes('/api/') && r.status() >= 400) console.log('  http', r.status(), r.request().method(), r.url().replace(/.*api/, ''), (await r.text().catch(() => '')).slice(0, 100), r.request().postData()); }); return p; }; }
+const menu = async (page, key) => { await page.click('#b-acct'); await ready(page, '#acctmenu'); await page.click(`#acctmenu [data-m="${key}"]`); };
+const text = (page, sel) => page.$eval(sel, e => e.textContent);
 try {
-  /* ---- owner: setup, create workspace ---- */
-  const owner = await newPage(L.browser, L.base, errors);
-  await owner.goto(L.base + '/'); await ready(owner, '#l-key');
-  await typeInto(owner, '#l-key', L.dev.setupKey); await typeInto(owner, '#l-u', 'boss'); await typeInto(owner, '#l-d', 'Boss'); await typeInto(owner, '#l-p', PW); await typeInto(owner, '#l-p2', PW); await owner.click('#l-go');
-  await ready(owner, '#start [data-s="new"]'); await owner.click('#start [data-s="new"]');
-  await ready(owner, '#modepick [data-mode="enterprise"]'); await owner.click('#modepick [data-mode="enterprise"]');
-  await ready(owner, '#dlg #d-t'); await owner.type('#dlg #d-t', 'Application landscape'); await owner.keyboard.press('Enter');
-  await owner.waitForFunction(() => document.body.classList.contains('role-owner') && !document.body.classList.contains('nofile'), { timeout: 8000 });
-  ok(true, 'owner created and opened an Enterprise workspace');
-  const n0 = await owner.evaluate(() => entries.length + '/' + types.length + '/' + eaCfg.on);
-  ok(/\/true$/.test(n0), 'workspace is Enterprise (' + n0 + ')');
-  await owner.evaluate(() => { addEntry({ name: 'Customer Portal', domain: 'application' }, { focus: false }); addEntry({ name: 'Customer Data Lake', domain: 'data' }, { focus: false }); });
-  await owner.keyboard.down('Control'); await owner.keyboard.press('s'); await owner.keyboard.up('Control');
-  await owner.waitForFunction(() => /^Saved/.test(document.querySelector('#status').textContent), { timeout: 6000 });
-  ok(true, 'owner edits saved directly: ' + await owner.$eval('#status', e => e.textContent));
-  await owner.screenshot({ path: SHOTS + '/e2e-owner-app.png' });
+  ok(true, 'owner signed up through the real form, enrolled an authenticator, saved recovery codes, created a workspace');
+  ok(await owner.evaluate(() => document.body.classList.contains('role-owner')), 'owner has the owner view of their own workspace');
 
-  /* ---- owner: users panel ---- */
-  await owner.click('#b-acct'); await ready(owner, '#acctmenu'); await owner.screenshot({ path: SHOTS + '/e2e-menu.png' });
-  await owner.click('#acctmenu [data-m="users"]'); await ready(owner, '#wpanel #nu-u');
-  const mk = async (u, role) => {
-    await owner.select('#nu-r', role); await typeInto(owner, '#nu-u', u); await typeInto(owner, '#nu-d', u[0].toUpperCase() + u.slice(1));
-    await owner.click('[data-w="newuser"]'); await ready(owner, '#dlg #d-p'); const pw = await owner.$eval('#dlg #d-p', e => e.value);
-    await owner.click('#dlg [data-b="ok"]'); await owner.waitForFunction(() => document.querySelector('#dlg').hidden); await sleep(200); return pw;
-  };
-  const adminPw = await mk('adaline', 'admin'), editorPw = await mk('edwin', 'editor'), viewerPw = await mk('vivian', 'viewer');
-  ok(adminPw.length === 16, 'temporary passwords generated');
-  await owner.screenshot({ path: SHOTS + '/e2e-users.png' });
-  await owner.keyboard.press('Escape'); await sleep(200);
+  /* ---- Owner page ---- */
+  await menu(owner, 'owner'); await ready(owner, '#wpanel .stats');
+  ok(/Owner/.test(await text(owner, '#wpanel h3')), 'Owner page opens');
+  await owner.screenshot({ path: SHOTS + '/e2e-owner-page.png' });
+  for (const t of ['accounts', 'workspaces', 'outbox', 'activity']) { await owner.click(`#wpanel [data-w="otab"][data-t="${t}"]`); await sleep(400); ok(await owner.$eval('#wpanel .ptabs .on', e => e.dataset.t) === t && !(await owner.$('#wpanel .werr')), 'Owner tab loads: ' + t); }
+  await owner.keyboard.press('Escape'); await owner.click('#wpanel [data-w="close"]').catch(() => {});
+
+  /* ---- invite three people from the superadmin page, one through the form ---- */
+  await menu(owner, 'admin'); await ready(owner, '#wpanel #iv-e');
+  ok(/Owner view/.test(await text(owner, '#wpanel h3')), 'owner sees the workspace admin page, labelled as owner view');
+  await typeInto(owner, '#iv-e', 'vivian@example.com'); await owner.select('#iv-r', (await owner.$$eval('#iv-r option', o => o.find(x => x.textContent === 'Viewer').value)));
+  await owner.click('[data-w="invite"]'); await owner.waitForFunction(() => /Invitation sent|Added/.test(document.querySelector('#toast').textContent), { timeout: 8000 });
+  ok(true, 'invitation sent from the page: ' + await text(owner, '#toast'));
+  ok(await owner.$eval('#wpanel', e => /vivian@example\.com/.test(e.textContent)), 'pending invitation is listed');
+  await owner.screenshot({ path: SHOTS + '/e2e-admin-people.png' });
+  await owner.keyboard.press('Escape');
+  const viewer = await (async () => {   // vivian follows her emailed link
+    let tok; for (let i = 0; i < 40 && !(tok = L.mail.link('vivian@example.com', 'invite')); i++) await sleep(100);
+    const pg = await L.page(); await pg.goto(L.base + '/#invite=' + tok); await ready(pg, '#l-d');
+    ok(/Join Application landscape/.test(await text(pg, '#login h2')), 'invitation landing names the workspace');
+    await typeInto(pg, '#l-d', 'Vivian'); await typeInto(pg, '#l-p', PW); await typeInto(pg, '#l-p2', PW); await pg.click('#l-go');
+    await L.firstSignIn(pg, 'vivian@example.com', PW);
+    await ready(pg, '#start .rrow'); await pg.click('#start .rrow');
+    await pg.waitForFunction(() => !document.body.classList.contains('nofile') && entries.length === 3, { timeout: 8000 }); return pg;
+  })();
+  const editor = await L.mkUser('Edwin', 'edwin@example.com', 'Editor'); const admin = await L.mkUser('Adaline', 'adaline@example.com', 'Admin');
+  ok(true, 'editor and admin joined through their invitation emails');
 
   /* ---- viewer ---- */
-  const viewer = await newPage(L.browser, L.base, errors);
-  await login(viewer, 'vivian', viewerPw); await forced(viewer, viewerPw, 'viewer password 1');
-  await ready(viewer, '#start .rrow'); await viewer.click('#start .rrow');
-  await viewer.waitForFunction(() => !document.body.classList.contains('nofile') && typeof entries !== 'undefined' && entries.length === 2, { timeout: 8000 });
   await sleep(400); await viewer.screenshot({ path: SHOTS + '/e2e-viewer.png' });
   ok(await viewer.$eval('#rolebar', e => !e.hidden && /View only/.test(e.textContent)), 'viewer sees the view-only banner');
-  await viewer.evaluate(() => { addEntry({ name: 'Sneaky', domain: 'data' }, { focus: false }); });
-  await sleep(1500);
-  ok(await viewer.evaluate(() => entries.length === 2), 'viewer edit is reverted locally');
+  await viewer.evaluate(() => { addEntry({ name: 'Sneaky', domain: 'data' }, { focus: false }); }); await sleep(1500);
+  ok(await viewer.evaluate(() => entries.length === 3), 'viewer edit is reverted locally');
   const vr = await viewer.evaluate(async () => (await fetch('/api/workspaces/' + store.file, { method: 'PUT', headers: { 'x-orbweave': '1', 'content-type': 'application/json' }, body: JSON.stringify({ model: serialize(), baseRev: 1, force: true }) })).status);
   ok(vr === 403, 'server refuses a viewer write directly (' + vr + ')');
-  ok(await viewer.evaluate(() => !document.querySelector('#acctmenu') || true), 'viewer chrome ok');
-  await viewer.click('#b-acct'); ok(await viewer.$$eval('#acctmenu button', b => !b.some(x => /Users|Activity|Review/.test(x.textContent))), 'viewer menu has no admin items');
+  await viewer.click('#b-acct'); ok(await viewer.$$eval('#acctmenu button', b => !b.some(x => /Superadmin|Admin|Review|Owner/.test(x.textContent))), 'viewer menu has no admin items');
+  await viewer.keyboard.press('Escape');
 
-  /* ---- editor ---- */
-  const editor = await newPage(L.browser, L.base, errors);
-  await login(editor, 'edwin', editorPw); await forced(editor, editorPw, 'editor password 1');
-  await ready(editor, '#start .rrow'); await editor.click('#start .rrow');
-  await editor.waitForFunction(() => !document.body.classList.contains('nofile') && entries.length === 2, { timeout: 8000 });
-  ok(await editor.$eval('#rolebar', e => /Editor/.test(e.textContent)), 'editor banner: ' + await editor.$eval('#rolebar', e => e.textContent));
+  /* ---- editor proposes ---- */
+  ok(await editor.$eval('#rolebar', e => /Editor/.test(e.textContent)), 'editor banner: ' + await text(editor, '#rolebar'));
   await editor.evaluate(() => { addEntry({ name: 'Billing Service', domain: 'application' }, { focus: false }); const e = entries.find(x => x.name === 'Customer Portal'); e.desc = 'Edited by the editor'; commit(); });
   await editor.waitForFunction(() => /Sent for review/.test(document.querySelector('#status').textContent), { timeout: 6000 });
   ok(true, 'editor save is reported as sent for review');
-  await sleep(500); await editor.screenshot({ path: SHOTS + '/e2e-editor.png' });
-  ok(await editor.$eval('#rolebar', e => /Waiting for review/.test(e.textContent)), 'editor banner shows waiting');
-  const live = await owner.evaluate(async () => (await (await fetch('/api/workspaces/' + store.file, { headers: { 'x-orbweave': '1' } })).json()).model.entries.length);
-  ok(live === 2, 'nothing reached the workspace before approval (' + live + ' entries)');
+  await sleep(500); ok(await editor.$eval('#rolebar', e => /Waiting for review/.test(e.textContent)), 'editor banner shows waiting');
+  const live = () => owner.evaluate(async () => (await (await fetch('/api/workspaces/' + store.file, { headers: { 'x-orbweave': '1' } })).json()).model.entries.length);
+  ok(await live() === 3, 'nothing reached the workspace before approval');
 
   /* ---- admin reviews ---- */
-  const admin = await newPage(L.browser, L.base, errors);
-  await login(admin, 'adaline', adminPw); await forced(admin, adminPw, 'admin password 11');
-  await ready(admin, '#start .rrow'); await admin.click('#start .rrow');
-  await admin.waitForFunction(() => !document.body.classList.contains('nofile') && entries.length === 2, { timeout: 8000 });
-  await admin.waitForFunction(() => /change request/.test(document.querySelector('#rolebar').textContent), { timeout: 9000 });
-  ok(true, 'admin banner: ' + await admin.$eval('#rolebar', e => e.textContent));
-  await admin.click('#rolebar [data-b="review"]'); await ready(admin, '#wpanel .crow.open'); await admin.screenshot({ path: SHOTS + '/e2e-review-list.png' });
-  await admin.click('#wpanel .crow.open'); await ready(admin, '#wpanel .rc'); await sleep(200); await admin.screenshot({ path: SHOTS + '/e2e-review.png' });
-  const nOps = await admin.$$eval('#wpanel input[data-op]', l => l.length); ok(nOps === 2, 'review lists 2 operations (' + nOps + ')');
+  await admin.waitForFunction(() => /change request/.test(document.querySelector('#rolebar').textContent), { timeout: 12000 });
+  await admin.click('#rolebar [data-b="review"]'); await ready(admin, '#wpanel .crow.open'); await admin.click('#wpanel .crow.open'); await ready(admin, '#wpanel .rc'); await sleep(200);
+  await admin.screenshot({ path: SHOTS + '/e2e-review.png' });
+  ok(await admin.$$eval('#wpanel input[data-op]', l => l.length) === 2, 'review lists 2 operations');
   await admin.click('[data-w="approve"]'); await admin.waitForFunction(() => /Approved/.test(document.querySelector('#toast').textContent), { timeout: 8000 });
-  ok(true, 'approved: ' + await admin.$eval('#toast', e => e.textContent));
-  ok(await admin.evaluate(() => entries.some(e => e.name === 'Billing Service')), 'admin sees the approved entry');
+  ok(await admin.evaluate(() => entries.some(e => e.name === 'Billing Service')), 'admin approved; the entry is in the workspace');
   await admin.keyboard.press('Escape');
+  await editor.waitForFunction(() => /Editor\./.test(document.querySelector('#rolebar').textContent) && entries.length === 4, { timeout: 15000 });
+  await viewer.waitForFunction(() => entries.length === 4, { timeout: 15000 });
+  ok(true, 'editor and viewer converge on the approved version');
 
-  /* ---- editor/ viewer converge after approval ---- */
-  await editor.waitForFunction(() => /Editor\./.test(document.querySelector('#rolebar').textContent) && entries.length === 3, { timeout: 12000 });
-  ok(true, 'editor banner returns to normal after approval and the model reloads');
-  await viewer.waitForFunction(() => entries.length === 3, { timeout: 12000 });
-  ok(true, 'viewer sees the new version without reloading');
-  await admin.screenshot({ path: SHOTS + '/e2e-admin.png' });
-} catch (e) { console.log('EXCEPTION', e.message); fails++; }
-finally { console.log('errors:', errors); console.log(fails ? fails + ' FAILED' : 'ALL OK'); process.exitCode = fails ? 1 : 0; await L.close(); }
+  /* ---- a custom role, made on the Roles tab, applied to a person ---- */
+  await menu(owner, 'admin'); await ready(owner, '#wpanel .ptabs'); await owner.click('#wpanel [data-w="atab"][data-t="roles"]'); await ready(owner, '#newrole');
+  await typeInto(owner, '#nr-n', 'Contributor');
+  await owner.$$eval('#newrole [data-perm]', l => l.forEach(c => { c.checked = c.dataset.perm === 'create' || c.dataset.perm === 'update'; }));
+  await owner.click('[data-w="rnew"]'); await owner.waitForFunction(() => /Role created/.test(document.querySelector('#toast').textContent), { timeout: 8000 });
+  ok(await owner.$eval('#wpanel', e => /Contributor/.test(e.innerHTML)), 'custom role "Contributor" is created and listed');
+  await owner.keyboard.press('Escape');
+  const zoe = await L.mkUser('Zoe', 'zoe@example.com', 'Contributor');
+  ok(await zoe.$eval('#rolebar', e => !/View only|Waiting/.test(e.textContent)), 'contributor joined');
+  const before = await live();
+  await zoe.evaluate(() => { addEntry({ name: 'Zoe Added This', domain: 'data' }, { focus: false }); }); await zoe.waitForFunction(() => /^Saved/.test(document.querySelector('#status').textContent), { timeout: 6000 });
+  ok(await live() === before + 1, 'contributor (create allowed, no approval) saved straight to the workspace');
+  await zoe.evaluate(() => { entries.splice(entries.findIndex(e => e.name === 'Zoe Added This'), 1); derive && derive(); commit(); });
+  await zoe.waitForFunction(() => /not allowed|not kept|permission/i.test(document.querySelector('#toast').textContent), { timeout: 8000 }).catch(() => {});
+  await sleep(1500);
+  ok(await live() === before + 1, 'contributor delete is refused by the server (no delete permission)');
+  ok(await zoe.evaluate(() => entries.some(e => e.name === 'Zoe Added This')), 'and the page restores the entry');
+
+  /* ---- view-only link: no account at all ---- */
+  await menu(owner, 'admin'); await ready(owner, '#wpanel #iv-e'); await typeInto(owner, '#iv-e', 'guest@example.com'); await owner.select('#iv-r', 'link');
+  await owner.click('[data-w="invite"]'); await owner.waitForFunction(() => /Link sent/.test(document.querySelector('#toast').textContent), { timeout: 8000 });
+  await owner.keyboard.press('Escape');
+  let vt; for (let i = 0; i < 40 && !(vt = L.mail.link('guest@example.com', 'view')); i++) await sleep(100);
+  ok(!!vt, 'view-only link was emailed');
+  const guest = await L.page(); await guest.goto(L.base + '/#view=' + vt);
+  await guest.waitForFunction(() => !document.body.classList.contains('nofile') || document.querySelector('#start [data-s="guest"]'), { timeout: 10000 });
+  if (await guest.$('#start [data-s="guest"]')) await guest.click('#start [data-s="guest"]');
+  await guest.waitForFunction(() => !document.body.classList.contains('nofile') && entries.length >= 4, { timeout: 10000 });
+  ok(await guest.$eval('#rolebar', e => /View only/.test(e.textContent)), 'guest opens the workspace without signing in, view only');
+  await guest.evaluate(() => { addEntry({ name: 'Guest Sneaks', domain: 'data' }, { focus: false }); }); await sleep(1200);
+  ok(await guest.evaluate(() => !entries.some(e => e.name === 'Guest Sneaks')), 'guest edit is reverted');
+
+  /* ---- open sign-up: a stranger creates an account and becomes superadmin of their own workspace ---- */
+  const put = await owner.evaluate(async () => (await fetch('/api/owner/settings', { method: 'PUT', headers: { 'x-orbweave': '1', 'content-type': 'application/json' }, body: JSON.stringify({ signup: 'open' }) })).status);
+  ok(put === 200, 'owner switched sign-up to open');
+  const sam = await L.page(); await sam.goto(L.base + '/'); await ready(sam, '#l-form'); await sam.click('[data-l="signup"]'); await ready(sam, '#l-e');
+  await typeInto(sam, '#l-d', 'Sam'); await typeInto(sam, '#l-e', 'sam@example.com'); await sam.click('#l-go');
+  await ready(sam, '#l-p2'); let code; for (let i = 0; i < 40 && !(code = L.mail.code('sam@example.com')); i++) await sleep(100);
+  ok(!!code, 'sign-up emailed a 6-digit code');
+  await typeInto(sam, '#l-c', code); await typeInto(sam, '#l-p', PW); await typeInto(sam, '#l-p2', PW); await sam.click('#l-go');
+  await L.firstSignIn(sam, 'sam@example.com', PW);
+  await ready(sam, '#start [data-s="new"]');
+  ok(await sam.$eval('#start', e => /no workspaces yet/i.test(e.textContent)), 'new account starts with no workspaces');
+  await sam.click('#start [data-s="new"]'); await ready(sam, '#modepick [data-mode="classic"]'); await sam.click('#modepick [data-mode="classic"]');
+  await ready(sam, '#dlg #d-t'); await sam.type('#dlg #d-t', 'Sam map'); await sam.keyboard.press('Enter');
+  await sam.waitForFunction(() => !document.body.classList.contains('nofile') && document.body.classList.contains('role-admin'), { timeout: 8000 });
+  await sam.click('#b-acct'); await ready(sam, '#acctmenu');
+  ok(await sam.$$eval('#acctmenu button', b => b.some(x => /^Superadmin page/.test(x.textContent))), 'creator of a workspace is its superadmin');
+  ok(await sam.$$eval('#acctmenu button', b => !b.some(x => /Owner page/.test(x.textContent))), 'and gets no Owner page');
+  await sam.keyboard.press('Escape');
+  const samOwnerApi = await sam.evaluate(async () => (await fetch('/api/owner/accounts', { headers: { 'x-orbweave': '1' } })).status);
+  ok(samOwnerApi === 403, 'owner routes refuse a superadmin (' + samOwnerApi + ')');
+  const samSeesOthers = await sam.evaluate(async () => (await (await fetch('/api/workspaces', { headers: { 'x-orbweave': '1' } })).json()).workspaces.length);
+  ok(samSeesOthers === 1, 'a superadmin sees only their own workspace');
+  await menu(owner, 'owner'); await ready(owner, '#wpanel .stats'); await owner.click('#wpanel [data-w="otab"][data-t="workspaces"]'); await sleep(500);
+  ok(await owner.$eval('#wpanel', e => /Sam map/.test(e.textContent) && /Application landscape/.test(e.textContent)), 'the owner sees every workspace, including Sam\u2019s');
+  await owner.screenshot({ path: SHOTS + '/e2e-owner-workspaces.png' });
+} catch (e) { console.log('EXCEPTION', e.stack || e.message); fails++; }
+finally { console.log('errors:', L.errors); console.log(fails ? fails + ' FAILED' : 'ALL OK'); process.exitCode = fails ? 1 : 0; await L.close(); }

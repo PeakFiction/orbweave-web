@@ -1,59 +1,92 @@
 # Orbweave web
 
-The web edition of Orbweave: the same Classic and Enterprise (ArchiMate 3.2 / TOGAF) maps as the desktop app, for a team that signs in, with roles and an approval step. It is a separate project. The desktop app is not touched by it.
+The web edition of Orbweave: the same Classic and Enterprise (ArchiMate 3.2 / TOGAF) maps as the desktop app, for people who sign up, share workspaces and review each other's changes. It is a separate project. The desktop app is not touched by it.
 
-It ships **empty**: no maps, no accounts. The first person to open it creates the owner account with a setup key that only you know.
+It ships **empty**: no maps, no accounts. The first person to open it creates the **owner** account with a setup key that only you know.
 
 ## What is in it
 
-- Everything in the desktop app's Enterprise and Classic modes, including **domains** (business, application, data, technology; above category; Enterprise only) and **one-click reverse** of a connection's direction.
-- **Accounts** with four roles, enforced on the server:
+- Everything in the desktop app's Enterprise and Classic modes, including domains (Enterprise only) and one-click reverse of a connection's direction.
+- **Stakeholders, concerns, viewpoints and views** (web only), described below.
+- **Sign-up with email confirmation**, your own password, and **two-step verification for everyone** (authenticator app plus eight one-time recovery codes).
+- **Many workspaces per person.** Whoever creates a workspace is its **superadmin**.
+- **Sharing by email**: invite someone as editor, viewer or admin. A **view-only link** needs no account; every other role does.
+- **Roles per workspace**, enforced on the server:
 
-| Role | Can |
+| Level | Can |
 |---|---|
-| Viewer | open and explore workspaces, export. Nothing else. |
-| Editor | edit, but edits are stored as a **change request**. Nothing reaches the workspace until an admin approves it. |
-| Admin | edit directly, approve or reject (or approve part of) editors' changes, manage viewers and editors, create and rename workspaces, restore earlier versions, read the activity log. |
-| Owner | no limits: also manages admins and owners, deletes workspaces. There is always at least one active owner. |
+| Owner (the site owner) | everything, on every workspace, plus the **Owner page**: accounts, all workspaces, sign-up settings, mail outbox, activity. The owner account is never deleted. |
+| Superadmin (creator of the workspace) | everything in that workspace: roles, members, admins, rename, delete, hand the superadmin role to someone it is shared with, restore versions. |
+| Admin | the same, except deleting the workspace, appointing or removing admins, and handing over. |
+| Custom role | made by a superadmin or admin, with any name. Each role says whether its holder may add entries, edit entries and connections, delete entries, change categories, connection types, filters, viewpoints and settings, and approve others' changes; and whether their changes **need approval**. |
+| Default roles | **Editor** (changes wait for approval) and **Viewer** (read only). |
 
-- **Review screen**: every added, edited or deleted entry with old and new values. If someone changed the same field since the editor started, that part is flagged and left unticked; the rest can still be approved.
-- **Editors keep working**: if the workspace changes under a waiting request, it is rebased onto the newest version automatically; only real clashes are dropped, and the editor is told.
-- **Version history** with restore, and an **activity log** (sign-ins, saves, approvals, account changes).
-- Sign-in security: scrypt password hashes, HMAC-signed `HttpOnly; SameSite=Strict; Secure` session cookie (12 hours; ended by a password/role change or disabling), lockout after repeated wrong passwords (per user and per address), forced password change on first sign-in, 12-character minimum, CSRF header check, strict content-security policy, no third-party requests.
+- **Review screen**: every added, edited or deleted thing with old and new values, and a picture of the map before and after. Changes that clash with someone else's later edit are flagged; the rest can still be approved.
+- **Version history** with restore and an **activity log**.
+- Security: scrypt password hashes, time-based one-time codes (TOTP) whose secrets are stored encrypted, `HttpOnly; SameSite=Strict; Secure` session cookies, rate limits and lockouts, a CSRF header check, strict content-security policy, no third-party requests.
+
+## Stakeholders, viewpoints and views
+
+Follows the way TOGAF and ArchiMate describe architecture work (ISO/IEC/IEEE 42010): **stakeholder → concerns → viewpoint → view**.
+
+- A **stakeholder** and their **concerns** are written down in a registry (Settings → Viewpoints).
+- A **viewpoint** says what to show for a kind of stakeholder. 33 are built in (the 8 recommended views of TOGAF 9.1 and the 25 example viewpoints of ArchiMate 3.2, described in Orbweave's own words) and you can write your own or copy a built-in one.
+- A **view** applies a viewpoint to this workspace for chosen concerns. It narrows the map (Diagram and Free) and the Index; connections show when both ends do.
+- **Coverage** (Settings and an Index tab) lists the concerns that no view answers.
+- The old "Views" are now called **Filters**. Saved filters are unchanged (they are still stored under `lenses`).
+
+Not in this release: matrices, a metamodel of your own, a view's saved layout. The built-in viewpoints' element lists are Orbweave's reading of which ArchiMate elements each is about; ArchiMate calls its example viewpoints informative and TOGAF does not name ArchiMate elements for its views.
+
+A workspace that never uses these saves exactly as before. A desktop copy of Orbweave ignores these four lists and would drop them if it saved the file.
 
 ## How it is built
 
 ```
-public/                 the web page (the desktop renderer + web/host.js, web/web.js, web/web.css)
+public/                 the web page (the desktop renderer, plus archlib.js and arch.js for viewpoints, and web/*)
 netlify/functions/api.mjs   the one serverless function, served at /api/*
-netlify/lib/            app.mjs (API and rules), changes.mjs (diff and three-way merge), store.mjs (Netlify Blobs),
-                        crypto.mjs, env.mjs
+netlify/lib/            app.mjs (API and rules), access.mjs (levels, roles), changes.mjs (diff and three-way merge),
+                        store.mjs (Netlify Blobs), crypto.mjs, mail.mjs (Resend or Brevo), env.mjs
 test/                   unit and API tests (in-memory store), dev-server.mjs, e2e/ (real browser, optional)
 netlify.toml            publish directory, security headers
 ```
 
 - No build step and no framework. Netlify serves `public/` and runs `netlify/functions/api.mjs`.
-- Storage is **Netlify Blobs** (`@netlify/blobs`, pinned to 10.7.13): strongly consistent reads and conditional writes, which is what makes two people saving at once safe (one wins, the other is told).
-- The browser never decides anything. `public/web/host.js` replaces the desktop "file on disk" with the server; `public/web/web.js` adds sign-in, roles, review screens.
+- Storage is **Netlify Blobs** (`@netlify/blobs`, pinned to 10.7.13): conditional writes make two people saving at once safe (one wins, the other is told).
+- The browser never decides anything. `public/web/host.js` replaces the desktop "file on disk" with the server; `public/web/web.js` adds sign-in, roles, the admin and Owner pages and the review screens.
+
+## Settings (environment variables)
+
+| Name | Required | What |
+|---|---|---|
+| `SESSION_SECRET` | yes | 32+ random characters. **Never change it**: it also encrypts every authenticator secret, so changing it locks everyone out of two-step sign-in. |
+| `SETUP_KEY` | yes | 16+ characters. Creates the owner once, confirms the owner's email when no mail service exists, and recovers a locked-out owner. |
+| `RESEND_API_KEY` or `BREVO_API_KEY` | no | turns on real email. Without one, messages go to the **Outbox** on the Owner page and the owner passes the codes and links on by hand. |
+| `MAIL_PROVIDER` | no | `resend` or `brevo`; guessed from whichever key is present. |
+| `MAIL_FROM` | no | `Orbweave <address>`. Resend without your own domain sends only from `onboarding@resend.dev`, which reaches **only your own Resend account address**. Brevo needs a sender you verified in Brevo. |
+| `SITE_URL` | no | the public address, used in email links. Defaults to the address the request came to. |
+
+Sign-up mode is set on the Owner page: **invite only** (default), **open**, or **closed**.
 
 ## Commands
 
 ```
-npm test              unit tests: merge logic, change pictures, and the whole API (no network, in-memory store)
-npm run test:e2e      real-Chrome tests for every role (needs: npm install --no-save puppeteer-core, and Chrome)
+npm test              unit tests: viewpoint library, QR code, merge logic, change pictures, the whole API
+npm run test:e2e      real-Chrome tests (needs: npm install --no-save puppeteer-core, and Chrome)
 npm run local         the app on http://localhost:8888 with throw-away in-memory data (setup key printed)
 npm run dev           the Netlify CLI's local server (needs the Netlify CLI and a linked site)
 ```
 
-`SETUP.md` is the step-by-step for putting it on GitHub and Netlify.
+`SETUP.md` is the step-by-step for GitHub and Netlify, and for upgrading an existing deployment.
 
 ## Limits and things to know
 
-- **Pictures on entries are not supported** in v1. They are ignored.
-- **A workspace is limited to about 4.5 MB** of data (Netlify buffers function payloads up to 6 MB). That is many thousands of entries. Every save sends the whole workspace.
-- **No offline use.** It needs the server.
-- **Everything is on Netlify's infrastructure.** Netlify Blobs data lives in your Netlify account. There is no built-in backup: export CSV or ArchiMate XML from Settings → Workspace to keep copies. Do not put regulated or confidential employer data in it without your organisation's approval of the hosting.
-- **The login page and the page's code are public.** Anyone with the address can load them. They cannot read any data without signing in.
+- **Mail has only been tested against a mock.** Resend and Brevo were not called for real. Test with Owner page → Overview → Email → "Send a test message to".
+- **Open sign-up has no CAPTCHA.** Anyone can create accounts and workspaces up to the limit you set; each costs Netlify Blobs storage and function time. Keep "invite only" unless you want that.
+- **Pictures on entries are not supported.** They are ignored.
+- **A workspace is limited to about 4.5 MB** of data. Every save sends the whole workspace.
+- **No offline use.** **No built-in backup**: export CSV or ArchiMate XML from Settings → Workspace.
+- **Data lives in your Netlify account.** Do not put regulated or employer-confidential data in it without your organisation's approval of the hosting.
+- **The login page and code are public.** They cannot read any data without signing in.
 - **Deploy previews and branch deploys share the same data and secrets as production.** Turn them off (see `SETUP.md`).
-- Passwords cannot be recovered. An admin or owner resets them, and the person chooses a new one at next sign-in.
-- The storage code is tested against an in-memory store and, with `ORB_BLOBS=1 node test/server.test.mjs` (also honoured by the e2e tests), against the real `@netlify/blobs` client talking to its local test server. That local server does not lock between a condition check and a write, so the "two saves at once" test only runs on the memory store; Netlify's hosted service enforces the condition itself (per its documentation, not verified here).
+- A forgotten password is reset by email. A lost authenticator is replaced with a recovery code, or reset by the owner (Owner page → Accounts). If the owner loses both, the setup key resets the owner's password and two-step verification.
+- Tested in headless Chrome on Linux. Firefox, Safari and macOS were not tested. The storage code ran against the in-memory store and, with `ORB_BLOBS=1`, against the real `@netlify/blobs` client and its local test server; that server does not lock between a condition check and a write, so the "two saves at once" test only runs on the memory store. Netlify's hosted service enforces the condition itself (per its documentation, not verified here).
