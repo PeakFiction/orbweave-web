@@ -526,11 +526,13 @@
   async function openAccount() {
     openPanel('Account and security'); const r = await W.api('GET', '/me'); if (!r.ok) return setBody(errBox(r.body.error || 'Could not load.'));
     const u = r.body.user;
-    setBody(`<div class="wsc"><h4>You</h4><p><b>${esc(u.displayName)}</b><br><span class="muted">${esc(u.email)} · @${esc(u.username)}${u.isOwner ? ' · owner' : ''}</span></p>
-      ${W.twofa ? `<h4>Second step</h4><p class="muted sm">Every new sign-in needs one of these after the password. ${r.body.recoveryLeft} recovery code${r.body.recoveryLeft === 1 ? '' : 's'} left.</p>
-      <p><b>Authenticator app</b> ${r.body.totp ? '<span class="tagok">on</span> <button class="btn sm" data-w="atotprep">Replace…</button> <button class="btn sm" data-w="atotpdel">Remove…</button>' : '<span class="muted">not set up</span> <button class="btn sm" data-w="atotp">Set up…</button>'}</p>
-      <p><b>Passkeys</b> ${pkSupported() ? '' : '<span class="muted sm">(this browser cannot add one)</span>'}</p>
-      ${(r.body.passkeys || []).length ? `<table class="wt"><tbody>${r.body.passkeys.map(k => `<tr><td>${esc(k.name)}<div class="muted sm">added ${esc((k.createdAt || '').slice(0, 10))}${k.lastUsed ? ', last used ' + esc(k.lastUsed.slice(0, 10)) : ''}</div></td><td class="ra"><button class="btn sm" data-w="apkdel" data-k="${esc(k.id)}">Remove…</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted sm">None yet.</p>'}
+    const who = [u.email, '@' + u.username, u.isOwner ? 'owner' : ''].filter(Boolean).join(' · ');
+    const pks = r.body.passkeys || [];
+    const mrow = (name, hint, right) => `<div class="mrow"><div class="mi"><b>${name}</b><span class="muted sm">${hint}</span></div><div class="ma">${right}</div></div>`;
+    setBody(`<div class="wsc"><h4>You</h4><div class="who2"><b>${esc(u.displayName)}</b><span class="muted">${esc(who)}</span></div>
+      ${W.twofa ? `<h4>Second step</h4><p class="muted sm s2">Every new sign-in needs one of these after the password. ${r.body.recoveryLeft} recovery code${r.body.recoveryLeft === 1 ? '' : 's'} left.</p>
+      ${mrow('Authenticator app', r.body.totp ? 'Codes from an app such as Google Authenticator. Lost it, or never connected it? Remove it (needs a passkey) or replace it with a new one.' : 'Codes from an app such as Google Authenticator, 1Password or Authy.', r.body.totp ? '<span class="pill on">On</span><button class="btn sm" data-w="atotprep">Replace…</button><button class="btn sm" data-w="atotpdel">Remove…</button>' : '<span class="pill">Not set up</span><button class="btn sm" data-w="atotp">Set up…</button>')}
+      ${pks.length ? pks.map(k => mrow('Passkey · ' + esc(k.name), 'Added ' + esc((k.createdAt || '').slice(0, 10)) + (k.lastUsed ? ', last used ' + esc(k.lastUsed.slice(0, 10)) : ', not used yet'), `<span class="pill on">On</span><button class="btn sm" data-w="apkdel" data-k="${esc(k.id)}">Remove…</button>`)).join('') : mrow('Passkeys', pkSupported() ? 'Fingerprint, face, screen lock or a security key. None added yet.' : 'This browser cannot add one.', '<span class="pill">None</span>')}
       <div class="btnrow">${pkSupported() ? '<button class="btn" data-w="apk">Add a passkey…</button>' : ''}<button class="btn" data-w="acodes">Make new recovery codes…</button></div><div id="mycodes"></div>` : ''}
       <h4>Sign-in</h4><div class="btnrow"><button class="btn" data-w="apw">Change password…</button></div>
       <p class="muted sm">This browser stays signed in for 30 days. Changing your password, or removing a second step, signs you out of every other device. Forgot your password? The site owner can reset it for you.</p></div>`);

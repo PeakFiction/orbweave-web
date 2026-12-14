@@ -92,3 +92,7 @@ npm run dev           the Netlify CLI's local server (needs the Netlify CLI and 
 - **Deploy previews and branch deploys share the same data and secrets as production.** Turn them off (see `SETUP.md`).
 - There is no "forgot password" by email. The owner resets someone's password or second steps on Owner page → Accounts. If the owner loses everything, the setup key resets the owner's password and second steps.
 - Tested in headless Chrome on Linux. Firefox, Safari and macOS were not tested. The storage code ran against the in-memory store and, with `ORB_BLOBS=1`, against the real `@netlify/blobs` client and its local test server; that server does not lock between a condition check and a write, so the "two saves at once" test only runs on the memory store. Netlify's hosted service enforces the condition itself (per its documentation, not verified here).
+
+## Example workspace
+
+`examples/Bean and Byte - views and viewpoints.orbweave` is a small made-up company that shows stakeholders, concerns, viewpoints, views, filters and the Coverage report at work. Import it with "Import a .orbweave file…" on the start screen, then open the entry "START HERE: views and viewpoints".
