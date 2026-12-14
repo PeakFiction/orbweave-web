@@ -86,7 +86,7 @@ npm run dev           the Netlify CLI's local server (needs the Netlify CLI and 
 - **Passkeys were tested with Chrome's virtual authenticator and a software authenticator, not with real devices.** Firefox and Safari on macOS were not tested.
 - **Pictures on entries are not supported.** They are ignored.
 - **A workspace is limited to about 4.5 MB** of data. Every save sends the whole workspace.
-- **No offline use.** **No built-in backup**: export CSV or ArchiMate XML from Settings → Workspace.
+- **No offline use.** **No built-in backup**: export a `.orbweave` file (opens in the desktop app), CSV or ArchiMate XML from Settings → Workspace. A `.orbweave` file can be imported as a new workspace (not if it is password protected).
 - **Data lives in your Netlify account.** Do not put regulated or employer-confidential data in it without your organisation's approval of the hosting.
 - **The login page and code are public.** They cannot read any data without signing in.
 - **Deploy previews and branch deploys share the same data and secrets as production.** Turn them off (see `SETUP.md`).

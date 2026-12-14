@@ -271,7 +271,7 @@ function renderSettings(){
         <p class="muted" style="font-size:13px;margin-top:0">${store.encrypted?'This file is encrypted (AES-256-GCM). The password is asked every time it is opened.':'This file is not encrypted. Anyone who can open the file with Orbweave can read it. A password encrypts the whole file, including pictures.'}</p>
         <div class="btnrow"><button class="btn" data-d="password">${store.encrypted?'Change or remove password…':'Set a password…'}</button></div></div>
       <div class="card"><h4>Export</h4><div class="btnrow">
-        <button class="btn" data-d="csv1">Entries (.csv)</button><button class="btn" data-d="csv2">Connections (.csv)</button><button class="btn" data-d="png">Map as picture (.png)</button>${eaCfg.on?'<button class="btn" data-d="eaxml">ArchiMate model (.xml)</button><button class="btn" data-d="eaimp">Import ArchiMate model…</button>':''}</div>
+        <button class="btn" data-d="orb">Workspace file (.orbweave)</button><button class="btn" data-d="orbimp">Import a .orbweave file…</button><button class="btn" data-d="csv1">Entries (.csv)</button><button class="btn" data-d="csv2">Connections (.csv)</button><button class="btn" data-d="png">Map as picture (.png)</button>${eaCfg.on?'<button class="btn" data-d="eaxml">ArchiMate model (.xml)</button><button class="btn" data-d="eaimp">Import ArchiMate model…</button>':''}</div>
         <p class="muted" style="font-size:12.5px;margin-bottom:0">Exports are plain, unencrypted files with whatever you typed. Store them with the same care as the original.</p></div>
       <div class="card"><h4>Sample map</h4><div class="btnrow"><button class="btn" data-d="sample">Add the sample map</button><button class="btn" data-d="rmsample">Remove sample entries</button></div>
         <p class="muted" style="font-size:12.5px;margin-bottom:0">A small made-up map (a study group and a project) to explore with. It is tagged “sample” so it can be removed cleanly.</p></div>
@@ -431,6 +431,8 @@ async function dataAction(a){
     case 'newfile':closeModal();menuAction('new');break;
     case 'reveal':store.host.reveal();break;
     case 'password':await passwordFlow();break;
+    case 'orbimp':if(draft&&draft.dirty){toast('Save or revert your settings changes first.',{warn:true});break;}closeModal();if(typeof importOrbFile==='function')importOrbFile();break;
+    case 'orb':if(draft&&draft.dirty){toast('Save or revert your settings changes first.',{warn:true});break;}await exportOrbFile();break;
     case 'csv1':exportEntriesCSV();break;
     case 'csv2':exportLinksCSV();break;
     case 'eaxml':if(draft&&draft.dirty){toast('Save or revert your settings changes first.',{warn:true});break;}closeModal();await eaExportFlow();break;

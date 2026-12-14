@@ -574,14 +574,19 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
     /* add or remove the authenticator app from the account panel */
     if (seg === 'totp' && parts[1] === 'begin' && method === 'POST') {
       const b = await readJson(req, 5000); if (!(await verifyPassword(b.password, me.pw))) fail(403, 'The password is wrong.');
-      if (hasTotp(me)) fail(409, 'An authenticator app is already set up.');
-      const sec = newTotpSecret(); await putUser({ ...me, totp: { pend: seal(sec, sealKey()) } });
+      /* with an app already set up this is a replacement (the old app is lost): the old secret stays valid until the new one is confirmed */
+      const sec = newTotpSecret(); await putUser({ ...me, totp: hasTotp(me) ? { ...me.totp, pend: seal(sec, sealKey()) } : { pend: seal(sec, sealKey()) } });
       return json(200, { ok: true, secret: sec, uri: totpUri(sec, me.email || me.username) });
     }
     if (seg === 'totp' && parts[1] === 'confirm' && method === 'POST') {
       const b = await readJson(req, 5000); const keys = [[`rl/2fa/${me.username}`, 8]]; const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
       const sec = me.totp && me.totp.pend ? open(me.totp.pend, sealKey()) : null; if (!sec) fail(400, 'Start again: scan the code first.');
       const step = checkTotp(sec, b.code, now(), -1); if (step === null) { await noteFail(keys); fail(400, 'That code is wrong. Try the newest code.'); }
+      if (hasTotp(me)) {                                    // replacing: the old app is gone, so the old recovery codes and other sessions go with it
+        const { recovery, hashes } = newRecovery(); const nu = { ...me, totp: { sec: seal(sec, sealKey()), on: true, last: step }, rc: hashes, tv: (me.tv || 0) + 1 };
+        await putUser(nu); await audit(me, 'totp-replaced', {});
+        return json(200, { ok: true, totp: true, recovery }, { 'set-cookie': issueSession(req, nu) });
+      }
       const nu = { ...me, totp: { sec: seal(sec, sealKey()), on: true, last: step } }; await putUser(nu); await audit(me, 'totp-added', {});
       return json(200, { ok: true, totp: true });
     }

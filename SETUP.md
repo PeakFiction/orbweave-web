@@ -154,7 +154,7 @@ Push the new files as described above. Nothing is deleted; on the first request 
 - Your old owner account stays the owner. Each old admin, editor and viewer becomes a member of every existing workspace with the matching role; the owner is the superadmin of those workspaces.
 - **Everyone signs in with the same username and password as before, then chooses a second step** (passkey or authenticator app) at their next sign-in. No email address is asked for. An account without an email address cannot receive email invitations; add workspace members who already have an account, or have the owner create accounts.
 - Set `SESSION_SECRET` and `SETUP_KEY` as before and do not change `SESSION_SECRET` afterwards.
-- This conversion was tested against fabricated old data in the test suite, not against your real site. If you have data you cannot lose, export CSV or ArchiMate XML of each workspace first (Settings → Workspace).
+- This conversion was tested against fabricated old data in the test suite, not against your real site. If you have data you cannot lose, export a `.orbweave` file, CSV or ArchiMate XML of each workspace first (Settings → Workspace).
 
 ## If the owner is locked out
 
@@ -182,6 +182,7 @@ Check: it prints `200 {"ok":true}`. Then sign in with the new password and choos
 - **"Server problem" on the first screen**: `SESSION_SECRET` missing, shorter than 32 characters, or the redeploy did not happen.
 - **"Set the SETUP_KEY environment variable"**: same for `SETUP_KEY` (16 characters or more).
 - **A person is locked out**: wait 15 minutes. A person who lost their device uses a recovery code at sign-in, or the owner resets their second step (Owner page → Accounts → Reset 2FA). A forgotten password is reset by the owner (Owner page → Accounts → Reset password): there is no reset by email.
+- **Still signed in, but the authenticator app is lost or was never connected**: Account and security → Authenticator app → Replace. It needs your password, shows a new key to scan, and gives new recovery codes. No setup key needed.
 - **Lost owner password, or every second step and the recovery codes**: use the owner recovery above. It needs `SETUP_KEY` to still be set in Netlify.
 - **An invitation email does not arrive**: either no mail service is set (read the link in Owner page → Outbox), or the provider refused it. Owner page → Overview → Email shows which provider is in use and has a test button. Resend without your own verified domain only delivers to your own Resend account address.
 - **Everyone suddenly fails the authenticator-app code**: `SESSION_SECRET` was changed. Put the old value back and redeploy. Passkeys and recovery codes still work.

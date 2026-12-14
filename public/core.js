@@ -531,10 +531,17 @@ const csvCell=v=>{v=String(v??'');return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'
 const toCSV=rows=>'﻿'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n');
 async function downloadBlob(blob,name){
   if(!store.host)return;
-  const r=await store.host.saveExport(name,new Uint8Array(await blob.arrayBuffer()),/\.csv$/.test(name)?'CSV':/\.xml$/.test(name)?'ArchiMate exchange file':'PNG image');
+  const r=await store.host.saveExport(name,new Uint8Array(await blob.arrayBuffer()),/\.orbweave$/.test(name)?'Orbweave file':/\.csv$/.test(name)?'CSV':/\.xml$/.test(name)?'ArchiMate exchange file':'PNG image');
   if(r.ok)toast('Saved '+r.file);else if(!r.canceled)toast((r.error&&r.error.message)||'Could not save.',{warn:true});
 }
 const stamp=()=>new Date().toISOString().slice(0,10);
+async function exportOrbFile(){
+  try{
+    const bytes=await OrbFile.encode(serialize());
+    const nm=String(store.name||'orbweave').replace(/[\\/:*?"<>|]+/g,'-').trim()||'orbweave';
+    await downloadBlob(new Blob([bytes],{type:'application/octet-stream'}),nm+'-'+stamp()+'.orbweave');
+  }catch(e){toast('Could not make the file: '+((e&&e.message)||'unknown error'),{warn:true});}
+}
 function exportEntriesCSV(){
   const rows=[['Name','Full name','Category','Also called','Summary','Description','Status','Confidence','Importance','Privacy','Where','Contact','Source','Last reviewed','Tags','Links','Connections',...(eaCfg.on?EA_ENTRY_COLS:[])]];
   for(const e of entries)rows.push([e.name,e.full,T(e).name,e.aliases.join('; '),e.summary,e.desc,e.status,e.conf,IMPORTANCE[e.importance],e.classification,e.where,e.contact,e.source,e.reviewed,e.tags.join('; '),e.urls.map(u=>u.url).join('; '),derived.adj.get(e.id).size,...(eaCfg.on?eaEntryCols(e):[])]);

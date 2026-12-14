@@ -601,8 +601,22 @@ await t('passkeys: add and remove from the account panel (password needed), keep
   const tb = await s.post('/api/totp/begin', { password: 'owner password 123' }); assert.equal(tb.status, 200); assert.match(tb.body.uri, /^otpauth:/);
   tick(31000); assert.equal((await s.post('/api/totp/confirm', { code: '000000' })).status, 400);
   assert.equal((await s.post('/api/totp/confirm', { code: codeAt(tb.body.secret, clock) })).status, 200); secrets.set('pkboss', tb.body.secret);
-  assert.equal((await s.post('/api/totp/begin', { password: 'owner password 123' })).status, 409);
+  /* replacing an app that is set up (lost, or never connected): the old one stays valid until the new code is confirmed, then old recovery codes and other sessions end */
+  const oldSec = tb.body.secret; assert.equal((await s.post('/api/totp/begin', { password: 'wrong password 1' })).status, 403);
+  const rb = await s.post('/api/totp/begin', { password: 'owner password 123' }); assert.equal(rb.status, 200); assert.notEqual(rb.body.secret, oldSec);
+  assert.equal((await s.get('/api/me')).body.totp, true);
+  const keep = c('14.0.1.8'); await keep.post('/api/login', { id: 'boss', password: 'owner password 123' }); tick(31000); assert.equal((await keep.post('/api/login/2fa', { code: codeAt(oldSec, clock) })).status, 200);   // old app still signs in meanwhile
+  tick(31000); assert.equal((await s.post('/api/totp/confirm', { code: '000000' })).status, 400);
+  assert.equal((await s.post('/api/totp/confirm', { code: codeAt(rb.body.secret, clock) })).status, 200);
+  const rp = await s.post('/api/totp/begin', { password: 'owner password 123' }); tick(31000);
+  const rc2 = await s.post('/api/totp/confirm', { code: codeAt(rp.body.secret, clock) }); assert.equal(rc2.status, 200); assert.equal(rc2.body.recovery.length, 8); assert.match(rc2.body.recovery[0], /^[A-Z0-9-]+$/i);
+  tb.body.secret = rp.body.secret; secrets.set('pkboss', rp.body.secret);
+  assert.equal((await keep.get('/api/workspaces')).status, 401);                                                    // the replacement signs out other devices
+  assert.equal((await s.get('/api/workspaces')).status, 200);                                                       // this one stays
+  assert.equal((await s.get('/api/me')).body.recoveryLeft, 8);
   const s3 = c('14.0.1.4'); const l3 = await s3.post('/api/login', { id: 'boss', password: 'owner password 123' }); assert.deepEqual(l3.body.methods, ['totp', 'passkey']);
+  tick(31000); assert.equal((await s3.post('/api/login/2fa', { code: codeAt(oldSec, clock) })).status, 401);        // the replaced app no longer works
+  assert.equal((await s3.post('/api/login/2fa', { recovery: 'AAAAA-AAAAA' })).status, 401);
   tick(31000); assert.equal((await s3.post('/api/login/2fa', { code: codeAt(tb.body.secret, clock) })).status, 200);
   assert.equal((await s.post('/api/2fa/recovery', { password: 'owner password 123', code: '000000' })).status, 403);   // authenticator code needed once the app exists
   tick(31000); const nr = await s.post('/api/2fa/recovery', { password: 'owner password 123', code: codeAt(tb.body.secret, clock) }); assert.equal(nr.status, 200); assert.equal(nr.body.recovery.length, 8);

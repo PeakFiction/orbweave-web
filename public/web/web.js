@@ -347,7 +347,7 @@
   }
 
   /* --- activity --- */
-  const ACT = { signup: 'created an account', '2fa-enrolled': 'turned on two-step verification', '2fa-failed': 'failed a two-step check', 'password-reset': 'reset their password', 'passkey-added': 'added a passkey', 'passkey-removed': 'removed a passkey', 'totp-added': 'set up an authenticator app', 'totp-removed': 'removed the authenticator app', 'owner-recover': 'recovered the owner account', 'role-create': 'created a role', 'role-update': 'changed a role', 'role-delete': 'deleted a role', 'member-role': 'changed someone\u2019s role', 'member-remove': 'removed someone', 'member-leave': 'left the workspace', 'member-add': 'added someone', 'ws-transfer': 'handed the workspace over', invite: 'invited someone', 'invite-link': 'sent a view-only link', 'invite-revoke': 'withdrew an invitation', 'link-revoke': 'withdrew a view-only link', 'invite-accepted': 'accepted an invitation', settings: 'changed the site settings', 'user-create': 'created an account', 'user-update': 'changed an account', 'user-delete': 'deleted an account', login: 'signed in', 'login-failed': 'failed sign-in', setup: 'created the owner account', save: 'saved changes', 'ws-create': 'created a workspace', 'ws-rename': 'renamed a workspace', 'ws-delete': 'deleted a workspace', 'ws-restore': 'restored an earlier version', 'change-submit': 'sent changes for review', 'change-approve': 'approved changes', 'change-reject': 'rejected changes', 'change-withdraw': 'withdrew changes', 'user-create': 'created a user', 'user-update': 'changed a user', 'user-delete': 'deleted a user', 'password-change': 'changed their password' };
+  const ACT = { signup: 'created an account', '2fa-enrolled': 'turned on two-step verification', '2fa-failed': 'failed a two-step check', 'password-reset': 'reset their password', 'passkey-added': 'added a passkey', 'passkey-removed': 'removed a passkey', 'totp-added': 'set up an authenticator app', 'totp-replaced': 'replaced the authenticator app', 'totp-removed': 'removed the authenticator app', 'owner-recover': 'recovered the owner account', 'role-create': 'created a role', 'role-update': 'changed a role', 'role-delete': 'deleted a role', 'member-role': 'changed someone\u2019s role', 'member-remove': 'removed someone', 'member-leave': 'left the workspace', 'member-add': 'added someone', 'ws-transfer': 'handed the workspace over', invite: 'invited someone', 'invite-link': 'sent a view-only link', 'invite-revoke': 'withdrew an invitation', 'link-revoke': 'withdrew a view-only link', 'invite-accepted': 'accepted an invitation', settings: 'changed the site settings', 'user-create': 'created an account', 'user-update': 'changed an account', 'user-delete': 'deleted an account', login: 'signed in', 'login-failed': 'failed sign-in', setup: 'created the owner account', save: 'saved changes', 'ws-create': 'created a workspace', 'ws-rename': 'renamed a workspace', 'ws-delete': 'deleted a workspace', 'ws-restore': 'restored an earlier version', 'change-submit': 'sent changes for review', 'change-approve': 'approved changes', 'change-reject': 'rejected changes', 'change-withdraw': 'withdrew changes', 'user-create': 'created a user', 'user-update': 'changed a user', 'user-delete': 'deleted a user', 'password-change': 'changed their password' };
   function activityHTML(events, intro) {
     const rows = events.map(e => {
       let more = '';
@@ -528,7 +528,7 @@
     const u = r.body.user;
     setBody(`<div class="wsc"><h4>You</h4><p><b>${esc(u.displayName)}</b><br><span class="muted">${esc(u.email)} · @${esc(u.username)}${u.isOwner ? ' · owner' : ''}</span></p>
       ${W.twofa ? `<h4>Second step</h4><p class="muted sm">Every new sign-in needs one of these after the password. ${r.body.recoveryLeft} recovery code${r.body.recoveryLeft === 1 ? '' : 's'} left.</p>
-      <p><b>Authenticator app</b> ${r.body.totp ? '<span class="tagok">on</span> <button class="btn sm" data-w="atotpdel">Remove…</button>' : '<span class="muted">not set up</span> <button class="btn sm" data-w="atotp">Set up…</button>'}</p>
+      <p><b>Authenticator app</b> ${r.body.totp ? '<span class="tagok">on</span> <button class="btn sm" data-w="atotprep">Replace…</button> <button class="btn sm" data-w="atotpdel">Remove…</button>' : '<span class="muted">not set up</span> <button class="btn sm" data-w="atotp">Set up…</button>'}</p>
       <p><b>Passkeys</b> ${pkSupported() ? '' : '<span class="muted sm">(this browser cannot add one)</span>'}</p>
       ${(r.body.passkeys || []).length ? `<table class="wt"><tbody>${r.body.passkeys.map(k => `<tr><td>${esc(k.name)}<div class="muted sm">added ${esc((k.createdAt || '').slice(0, 10))}${k.lastUsed ? ', last used ' + esc(k.lastUsed.slice(0, 10)) : ''}</div></td><td class="ra"><button class="btn sm" data-w="apkdel" data-k="${esc(k.id)}">Remove…</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted sm">None yet.</p>'}
       <div class="btnrow">${pkSupported() ? '<button class="btn" data-w="apk">Add a passkey…</button>' : ''}<button class="btn" data-w="acodes">Make new recovery codes…</button></div><div id="mycodes"></div>` : ''}
@@ -549,12 +549,13 @@
     const d = await showDlg({ title: 'Remove this passkey', msg: 'You are signed out on your other devices. Enter your password.', fields: [{ id: 'p', label: 'Password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Remove', primary: true }] }); if (!d) return;
     const r = await W.api('POST', '/passkey/remove', { id, password: d.values.p }); toast(r.ok ? 'Passkey removed.' : (r.body.error || 'Could not remove it.'), { warn: !r.ok, ms: 6000 }); openAccount();
   }
-  async function addTotp() {
-    const d = await showDlg({ title: 'Set up an authenticator app', msg: 'Enter your password to start.', fields: [{ id: 'p', label: 'Password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Continue', primary: true }] }); if (!d) return;
+  async function addTotp(replace) {
+    const d = await showDlg({ title: replace ? 'Replace the authenticator app' : 'Set up an authenticator app', msg: replace ? 'Use this if the old app is lost or was never connected. The old app stops working and you get new recovery codes. Enter your password to start.' : 'Enter your password to start.', fields: [{ id: 'p', label: 'Password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Continue', primary: true }] }); if (!d) return;
     const b = await W.api('POST', '/totp/begin', { password: d.values.p }); if (!b.ok) { toast(b.body.error || 'Could not start.', { warn: true, ms: 6000 }); return; }
     const qr = window.OrbQR ? (() => { try { return OrbQR.svg(b.body.uri, { label: 'Authenticator set-up code' }); } catch (_) { return ''; } })() : '';
     const c = await showDlg({ title: 'Scan, then enter the code', msg: `${qr ? `<div class="qr">${qr}</div>` : ''}<div class="muted sm">Key for typing by hand</div><code class="skey">${esc(spaced(b.body.secret))}</code>`, fields: [{ id: 'c', label: '6-digit code from the app', type: 'text' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Turn on', primary: true }] }); if (!c) return;
-    const r = await W.api('POST', '/totp/confirm', { code: c.values.c }); toast(r.ok ? 'Authenticator app set up.' : (r.body.error || 'That code did not work.'), { warn: !r.ok, ms: 6000 }); openAccount();
+    const r = await W.api('POST', '/totp/confirm', { code: c.values.c }); toast(r.ok ? (replace ? 'Authenticator app replaced.' : 'Authenticator app set up.') : (r.body.error || 'That code did not work.'), { warn: !r.ok, ms: 6000 }); await openAccount();
+    if (r.ok && r.body.recovery) { myCodes = r.body.recovery; const h = $('#mycodes', panelEl); if (h) h.innerHTML = `<p class="wwarn">Save these now. They are shown only once, and the old codes no longer work.</p>${codesHTML(myCodes)}<div class="btnrow"><button class="btn sm" data-w="acopy">Copy</button><button class="btn sm" data-w="adl">Download as a text file</button></div>`; }
   }
   async function removeTotp() {
     const d = await showDlg({ title: 'Remove the authenticator app', msg: 'You are signed out on your other devices. Enter your password.', fields: [{ id: 'p', label: 'Password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Remove', primary: true }] }); if (!d) return;
@@ -660,7 +661,7 @@
     if (k === 'restore') return doRestore(a.dataset.rev);
     if (['atab', 'invite', 'irevoke', 'mdrop', 'mkSuper', 'handover', 'rsave', 'rdel', 'rnew', 'wsrename', 'wsdelete2'].includes(k)) return adminAct(k, a);
     if (['otab', 'osave', 'otest', 'oopen', 'ocopy', 'odrop', 'oclear', 'onew', 'ou'].includes(k)) return ownerAct(k, a);
-    if (k === 'acodes') return newCodes(); if (k === 'apw') return changePassword(); if (k === 'apk') return addPasskey(); if (k === 'apkdel') return removePasskey(a.dataset.k); if (k === 'atotp') return addTotp(); if (k === 'atotpdel') return removeTotp();
+    if (k === 'acodes') return newCodes(); if (k === 'apw') return changePassword(); if (k === 'apk') return addPasskey(); if (k === 'apkdel') return removePasskey(a.dataset.k); if (k === 'atotp') return addTotp(); if (k === 'atotprep') return addTotp(true); if (k === 'atotpdel') return removeTotp();
     if (k === 'acopy') return copyText(myCodes.join('\n')).then(ok => toast(ok ? 'Copied.' : 'Select the codes and copy them by hand.'));
     if (k === 'adl') return download('orbweave-recovery-codes.txt', 'Orbweave recovery codes\nEach code works once. Keep them somewhere safe.\n\n' + myCodes.join('\n') + '\n');
   }
@@ -675,7 +676,7 @@
     w.innerHTML = `<div class="sbox glass"><div class="logo"><b>ORBWEAVE</b><span>Enterprise</span></div>
       <p class="tag2">Signed in as <b>${esc(u.displayName)}</b> <span class="muted">· ${esc(u.email || '@' + u.username)}${u.isOwner ? ' · owner' : ''}</span></p>
       ${message ? `<div class="smsg">${esc(message)}</div>` : ''}${!r.ok ? `<div class="smsg">${esc(r.body.error || 'Could not load the workspaces.')}</div>` : ''}
-      <div class="sbtns"><button class="btn primary" data-s="new">Create a workspace…</button>${u.isOwner ? '<button class="btn sm" data-sx="owner">Owner page</button>' : ''}<button class="btn ghost sm" data-s="tour-classic">Classic tutorial</button><button class="btn ghost sm" data-s="tour-enterprise">Enterprise tutorial</button><button class="btn ghost sm" data-s="docs">Documentation</button></div>
+      <div class="sbtns"><button class="btn primary" data-s="new">Create a workspace…</button><button class="btn" data-sx="orbimp">Import a .orbweave file…</button>${u.isOwner ? '<button class="btn sm" data-sx="owner">Owner page</button>' : ''}<button class="btn ghost sm" data-s="tour-classic">Classic tutorial</button><button class="btn ghost sm" data-s="tour-enterprise">Enterprise tutorial</button><button class="btn ghost sm" data-s="docs">Documentation</button></div>
       <h4>${u.isOwner ? 'Every workspace on this site' : 'Your workspaces'}</h4>
       ${list.length ? `<div class="recent">${list.map(x => `<div class="rrow" data-p="${esc(x.id)}"><span class="rn">${esc(x.name)} <span class="rb ${x.access && x.access.level === 'superadmin' ? 'sup' : ''}">${esc(x.access ? x.access.roleName : '')}</span></span><span class="rp">${x.entries} entr${x.entries === 1 ? 'y' : 'ies'} · version ${x.rev} · last saved by @${esc(x.updatedBy)}${x.superadmin && u.isOwner ? ' · superadmin @' + esc(x.superadmin) : ''}</span><span class="rd">${esc(ago(x.updatedAt))}</span></div>`).join('')}</div>` : '<p class="muted">You have no workspaces yet. Create your own, or ask someone to invite you to theirs: invitations to an email address you have an account for appear here at once.</p>'}
       <div class="sfoot"><button class="btn ghost sm" data-sx="acct">Account…</button><button class="btn ghost sm" data-sx="out">Sign out</button></div></div>`;
@@ -683,7 +684,7 @@
   $('#start').addEventListener('click', ev => {   // the handler in files.js covers new / open / docs / tutorials
     const g = ev.target.closest('[data-s="guest"]'); if (g) { openFlow(W.guestWs); return; }
     const b = ev.target.closest('[data-sx]'); if (!b) return;
-    if (b.dataset.sx === 'acct') openAccount(); else if (b.dataset.sx === 'out') signOut(); else if (b.dataset.sx === 'owner') openOwner('overview');
+    if (b.dataset.sx === 'orbimp') importOrbFile(); else if (b.dataset.sx === 'acct') openAccount(); else if (b.dataset.sx === 'out') signOut(); else if (b.dataset.sx === 'owner') openOwner('overview');
   });
 
   newFlow = async function () {
@@ -695,6 +696,27 @@
     const r = await W.createWorkspace(name.trim(), emptyModel(mode));
     if (r.error) { const m = r.error.message || r.error; if (!store.file) showStart(m); else toast(m, { warn: true, ms: 7000 }); return; }
     store.file = ''; await openFlow(r.id);
+  };
+  /* Import: a .orbweave file (the desktop app's file) becomes a NEW workspace owned by the person importing it; nothing existing is changed. */
+  window.importOrbFile = async function () {
+    if (W.guest) { toast('Sign in to import a workspace.', { warn: true }); return; }
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.orbweave,application/octet-stream';
+    inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return;
+      if (f.size > 40 * 1024 * 1024) { toast('That file is too large to import (over 40 MB).', { warn: true, ms: 7000 }); return; }
+      let got; try { got = await OrbFile.decode(new Uint8Array(await f.arrayBuffer())); } catch (e) { toast((e && e.message) || 'Could not read that file.', { warn: true, ms: 9000 }); return; }
+      const m = got.model, ne = Array.isArray(m.entries) ? m.entries.length : 0, nl = (Array.isArray(m.entries) ? m.entries : []).reduce((a, e) => a + (e && Array.isArray(e.links) ? e.links.length : 0), 0);
+      const lines = [`<b>${ne}</b> entr${ne === 1 ? 'y' : 'ies'} and <b>${nl}</b> connection${nl === 1 ? '' : 's'} found. They become a <b>new workspace</b> that you own. Nothing that exists now is changed.`];
+      if (got.imageCount) lines.push(`${got.imageCount} picture${got.imageCount === 1 ? '' : 's'} in the file will not be imported: the web edition has no pictures on entries.`);
+      const base = f.name.replace(/\.orbweave$/i, '').replace(/[-_ ]\d{4}-\d{2}-\d{2}$/, '').trim() || 'Imported workspace';
+      const d = await showDlg({ title: 'Import an Orbweave file', msg: lines.join('<br><br>'), fields: [{ id: 'n', label: 'Name the new workspace', type: 'text', value: base }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Import', primary: true, check: v => (v.n || '').trim() ? '' : 'Give the workspace a name.' }] });
+      if (!d) return;
+      if (!await leaveCurrent()) return;
+      const r = await W.createWorkspace(d.values.n.trim(), m);
+      if (r.error) { const msg = r.error.message || r.error; if (!store.file) showStart(msg); else toast(msg, { warn: true, ms: 8000 }); return; }
+      store.file = ''; await openFlow(r.id); toast('Imported into a new workspace.');
+    };
+    inp.click();
   };
   const _openFlow = openFlow;
   openFlow = async function (path, o) {
