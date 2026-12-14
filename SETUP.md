@@ -49,7 +49,7 @@ Check: the list shows `.gitignore .node-version README.md SETUP.md netlify netli
 )
 ```
 
-Check: the output ends with lines reading `5 passed` (viewpoints), `qr: 5 passed`, `changes: 27 passed`, `diffview: 5 passed`, `server: 44 passed` and `function: 1 passed`, and nothing reads FAIL or an error. The temporary folder is deleted afterwards.
+Check: the output ends with lines reading `5 passed` (viewpoints), `qr: 5 passed`, `changes: 27 passed`, `diffview: 5 passed`, `server: 46 passed` and `function: 1 passed`, and nothing reads FAIL or an error. The temporary folder is deleted afterwards.
 
 ## 4. Push to GitHub
 
@@ -95,17 +95,19 @@ printf '' | pbcopy
 
 Variables only reach the app after a new deploy: **Deploys**, **Trigger deploy**, **Deploy project** (wording may differ slightly), and wait until it says Published. Variables written in `netlify.toml` would not reach the function; that is why they are set in the UI.
 
+`REQUIRE_2FA` is not set, so sign-in is by password only. Add it with the value `on` only if you want two-step verification and a mandatory confirmed email for everyone.
+
 Optional now or later, to send real email (otherwise messages go to the Outbox on the Owner page and you pass the codes and links on by hand): add `RESEND_API_KEY` (or `BREVO_API_KEY`), and `MAIL_FROM` if you have a verified sender. Without your own domain, Resend only delivers to the address of your own Resend account, so it is no use for inviting other people. See `README.md` for the table.
 
-**Never change `SESSION_SECRET` after people have set up two-step verification.** It encrypts their authenticator secrets; a new value locks everyone out of sign-in until the owner resets each person.
+Do not change `SESSION_SECRET` later: it signs everyone out, and if two-step verification was ever on it also invalidates the saved authenticator secrets.
 
 Check: open your site's address (`https://<name>.netlify.app`). You see **Set up Orbweave** with a setup key field. If you see "Server problem" with a message about `SESSION_SECRET`, the variable or the redeploy is missing.
 
 ## 7. Create the owner
 
-On the Set up screen enter the setup key from step 6, a username (lower-case letters, digits, `.`, `-`, `_`), your name, **your email address** and a password of at least 12 characters. The next screen asks you to scan a QR code with an authenticator app (any TOTP app), type the 6-digit code, and then shows **eight recovery codes**. Save those codes in a password manager before continuing: each works once and they are the way back in if you lose the phone.
+On the Set up screen enter the setup key from step 6, a username (lower-case letters, digits, `.`, `-`, `_`), your name, **your email address** and a password of at least 12 characters. You are then signed in directly: no authenticator screen and no emailed code, because `REQUIRE_2FA` is not set. (With `REQUIRE_2FA=on` the next screen asks you to scan a QR code with an authenticator app and shows eight recovery codes to save.)
 
-You are now signed in as **owner**. Two-step verification is required for everyone, you included. The owner account cannot be deleted.
+You are now signed in as **owner**. The owner account cannot be deleted.
 
 - **Create a workspace…**: choose Classic or Enterprise and name it. Whoever creates a workspace is its **superadmin**.
 - **Account** (round button, bottom-left) has the **Owner page** (accounts, every workspace, sign-up mode, Outbox, activity), the workspace's admin page (people, roles, activity, versions), and your own security settings.
@@ -150,14 +152,14 @@ Netlify builds the push by itself. Check: **Deploys** shows a new deploy that re
 Push the new files as described above. Nothing is deleted; on the first request after the deploy the server converts the old data once:
 
 - Your old owner account stays the owner. Each old admin, editor and viewer becomes a member of every existing workspace with the matching role; the owner is the superadmin of those workspaces.
-- **Everyone must set up two-step verification at their next sign-in** (same username and password as before), and must then **add and confirm an email address** before anything else opens.
-- With **no mail service** the confirmation code for an address is not emailed. For the owner, the setup key confirms the address on the spot. For everyone else the code appears in **Owner page → Outbox** for you to pass on.
+- **Everyone signs in with the same username and password as before.** Nothing else is asked, because `REQUIRE_2FA` is off. People can add an email address later; invitations by email reach an account once it has a confirmed address.
+- If you do set `REQUIRE_2FA=on`: everyone must set up two-step verification at next sign-in and then add and confirm an email address. With no mail service the owner confirms their own address with the setup key, and the codes for everyone else appear in **Owner page → Outbox**.
 - Set `SESSION_SECRET` and `SETUP_KEY` as before and do not change `SESSION_SECRET` afterwards.
 - This conversion was tested against fabricated old data in the test suite, not against your real site. If you have data you cannot lose, export CSV or ArchiMate XML of each workspace first (Settings → Workspace).
 
 ## If the owner is locked out
 
-You lost the phone and the recovery codes. The setup key proves you control the site and resets the owner's password and two-step verification. Run this in Terminal (it asks for each value without showing or storing the key and password; replace the address with your site's):
+You forgot the owner password, or (with `REQUIRE_2FA=on`) lost the phone and the recovery codes. The setup key proves you control the site and resets the owner's password and two-step verification. Run this in Terminal (it asks for each value without showing or storing the key and password; replace the address with your site's):
 
 ```
 (
@@ -170,7 +172,7 @@ You lost the phone and the recovery codes. The setup key proves you control the 
 )
 ```
 
-Check: it prints `200 {"ok":true}`. Then sign in with the new password and set up the authenticator again. A wrong key prints 403; five wrong tries from one address lock that address for a while. Not tried against a hosted site: the same route is covered by the automated tests.
+Check: it prints `200 {"ok":true}`. Then sign in with the new password (with `REQUIRE_2FA=on`, set up the authenticator again). A wrong key prints 403; five wrong tries from one address lock that address for a while. Not tried against a hosted site: the same route is covered by the automated tests.
 
 ## If something goes wrong
 
@@ -180,7 +182,7 @@ Check: it prints `200 {"ok":true}`. Then sign in with the new password and set u
 
 - **"Server problem" on the first screen**: `SESSION_SECRET` missing, shorter than 32 characters, or the redeploy did not happen.
 - **"Set the SETUP_KEY environment variable"**: same for `SETUP_KEY` (16 characters or more).
-- **A person is locked out**: wait 15 minutes. A person who lost their authenticator uses a recovery code at sign-in, or the owner resets their two-step verification (Owner page → Accounts). A forgotten password is reset from the sign-in screen by email code.
-- **Lost owner password or authenticator, and no recovery codes**: use the owner recovery above. It needs `SETUP_KEY` to still be set in Netlify.
+- **A person is locked out**: wait 15 minutes. With `REQUIRE_2FA=on`, a person who lost their authenticator uses a recovery code at sign-in, or the owner resets their two-step verification (Owner page → Accounts). A forgotten password is reset from the sign-in screen by email code.
+- **Lost owner password (or, with `REQUIRE_2FA=on`, the authenticator and recovery codes)**: use the owner recovery above. It needs `SETUP_KEY` to still be set in Netlify.
 - **No email arrives**: either no mail service is set (read the messages in Owner page → Outbox), or the provider refused it. Owner page → Overview → Email shows which provider is in use and has a test button. Resend without your own verified domain only delivers to your own Resend account address.
 - **Everyone suddenly fails two-step sign-in**: `SESSION_SECRET` was changed. Put the old value back and redeploy.

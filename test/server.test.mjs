@@ -20,7 +20,7 @@ if (process.env.ORB_BLOBS) {
   store = await createBlobStore('orbweave', { siteID: 'site', token: 'tok', edgeURL: 'http://localhost:' + port, uncachedEdgeURL: 'http://localhost:' + port });
 }
 const mail = new Mailbox();
-const app = createApp({ store, now: () => clock, secret: SECRET, setupKey: SETUP, mailer: mail.mailer });
+const app = createApp({ store, now: () => clock, secret: SECRET, setupKey: SETUP, mailer: mail.mailer, twofa: true });
 const mk = (ip) => new Client(app, ip);
 let n = 0; const t = async (name, f) => { await f(); n++; console.log('ok', name); };
 const PW = 'correct horse battery';
@@ -459,7 +459,7 @@ await t('lost authenticator and recovery codes: the owner can recover with the s
   const l = await c.post('/api/login', { id: 'boss', password: 'brand new owner pass 1' }); assert.equal(l.body.stage, 'enroll'); await enroll(c, 'boss'); assert.equal((await c.get('/api/owner/overview')).status, 200);
 });
 await t('without a mail service: codes and links land in the owner’s outbox instead; a failing service falls back the same way', async () => {
-  const manual = createApp({ store, now: () => clock, secret: SECRET, setupKey: SETUP, mailer: null }), mc = new Client(manual, '11.0.0.1');
+  const manual = createApp({ store, now: () => clock, secret: SECRET, setupKey: SETUP, mailer: null, twofa: true }), mc = new Client(manual, '11.0.0.1');
   const o = new Client(manual, '2.2.2.2'); await o.post('/api/login', { id: 'boss', password: 'brand new owner pass 1' }); tick(31000); await o.post('/api/login/2fa', { code: codeAt(secrets.get('boss'), clock) });
   await o.del('/api/owner/outbox');
   assert.equal((await manual.handle(new Request('https://t.example/api/session'), {})).status, 200);
@@ -515,7 +515,7 @@ await t('migration: the old single-site data (owner, admin, editor, viewer, work
   const user = async (username, role) => s2.put('users/' + username, { username, displayName: username, role, pw: await hashPassword('legacy password 1'), createdAt: T, createdBy: 'boss', tv: 0, mustChange: false });
   await s2.put('meta/owner', { username: 'boss', at: T }); for (const [u, r] of [['boss', 'owner'], ['ada', 'admin'], ['eddy', 'editor'], ['vick', 'viewer']]) await user(u, r);
   await s2.put('ws/oldwork1', { id: 'oldwork1', name: 'Old work', rev: 3, createdAt: T, createdBy: 'boss', updatedAt: T, updatedBy: 'ada', model: model0() }); await s2.put('wsmeta/oldwork1', { id: 'oldwork1', name: 'Old work', rev: 3, updatedAt: T, updatedBy: 'ada', entries: 2, bytes: 100, history: [] });
-  const a2 = createApp({ store: s2, now: () => clock, secret: SECRET, setupKey: SETUP, mailer: null }); const c = n => new Client(a2, n);
+  const a2 = createApp({ store: s2, now: () => clock, secret: SECRET, setupKey: SETUP, mailer: null, twofa: true }); const c = n => new Client(a2, n);
   const o = c('12.0.0.1'); const l = await o.post('/api/login', { id: 'boss', password: 'legacy password 1' }); assert.equal(l.body.stage, 'enroll');
   await enroll(o, 'legacy-boss'); assert.equal((await o.get('/api/workspaces')).status, 403); assert.equal((await o.get('/api/workspaces')).body.needEmail, true);   // must add an email first
   const em = await o.post('/api/email', { email: 'boss@legacy.example', password: 'legacy password 1' }); assert.equal(em.body.manual, true); assert.equal(em.body.canUseSetupKey, true);
@@ -532,6 +532,42 @@ await t('migration: the old single-site data (owner, admin, editor, viewer, work
   assert.equal((await o.patch('/api/owner/accounts/eddy', { verifyEmail: true })).status, 200);       // owner can also vouch for an address
   const e = c('12.0.0.3'); await e.post('/api/login', { id: 'eddy', password: 'legacy password 1' }); await enroll(e, 'legacy-eddy'); assert.equal((await e.get('/api/workspaces')).status, 403);
   assert.equal((await o.get('/api/workspaces/oldwork1')).body.model.entries.length, 2);
+});
+
+/* ---- the default: no two-step verification, no mandatory email code ---- */
+await t('password-only mode: setup and sign-in give a session straight away; 2FA routes are off; an old account with no email works at once', async () => {
+  const { hashPassword } = await import('../netlify/lib/crypto.mjs'); const { createMemoryStore } = await import('../netlify/lib/store.mjs');
+  const s3 = createMemoryStore(); const T = new Date(clock).toISOString();
+  const a3 = createApp({ store: s3, now: () => clock, secret: SECRET, setupKey: SETUP, mailer: null, twofa: false }); const c = n => new Client(a3, n);
+  const o = c('13.0.0.1');
+  assert.equal((await o.get('/api/session')).body.twofa, false);
+  const st = await o.post('/api/setup', { setupKey: SETUP, username: 'boss', displayName: 'Boss', email: 'boss@pw.example', password: 'owner password 123' });
+  assert.equal(st.status, 200); assert.equal(st.body.stage, 'done');
+  assert.equal((await o.get('/api/session')).body.user.username, 'boss');                     // signed in, nothing else asked
+  assert.equal((await o.get('/api/workspaces')).status, 200);
+  assert.equal((await o.post('/api/2fa/begin')).status, 404); assert.equal((await o.post('/api/login/2fa', { code: '123456' })).status, 404);
+  await o.post('/api/logout', {});
+  assert.equal((await o.get('/api/workspaces')).status, 401);
+  const l = await o.post('/api/login', { id: 'boss', password: 'owner password 123' }); assert.equal(l.status, 200); assert.equal(l.body.stage, 'done');
+  assert.equal((await o.get('/api/workspaces')).status, 200);
+  assert.equal((await o.post('/api/login', { id: 'boss', password: 'wrong password 1234' })).status, 401);
+  /* an account from the first version: no email, never enrolled */
+  await s3.put('users/ada', { username: 'ada', displayName: 'ada', role: 'admin', pw: await hashPassword('legacy password 1'), createdAt: T, createdBy: 'boss', tv: 0, mustChange: false });
+  const ada = c('13.0.0.2'); const al = await ada.post('/api/login', { id: 'ada', password: 'legacy password 1' });
+  assert.equal(al.status, 200); assert.equal(al.body.stage, 'done'); assert.equal(al.body.user.needEmail, false);
+  assert.equal((await ada.get('/api/workspaces')).status, 200);
+  const ws = await o.post('/api/workspaces', { name: 'No 2FA map', model: model0() }); assert.equal(ws.status, 200);
+  assert.equal((await o.get('/api/workspaces/' + ws.body.id)).status, 200);
+});
+await t('strict mode still works when switched on (REQUIRE_2FA)', async () => {
+  const prev = process.env.REQUIRE_2FA; process.env.REQUIRE_2FA = 'on';
+  try {
+    const { createMemoryStore } = await import('../netlify/lib/store.mjs');
+    const a4 = createApp({ store: createMemoryStore(), now: () => clock, secret: SECRET, setupKey: SETUP, mailer: null }); const o = new Client(a4, '13.0.0.3');
+    assert.equal((await o.get('/api/session')).body.twofa, true);
+    const st = await o.post('/api/setup', { setupKey: SETUP, username: 'boss', displayName: 'Boss', email: 'b@strict.example', password: 'owner password 123' }); assert.equal(st.body.stage, 'enroll');
+    assert.equal((await o.get('/api/workspaces')).status, 401);
+  } finally { if (prev === undefined) delete process.env.REQUIRE_2FA; else process.env.REQUIRE_2FA = prev; }
 });
 
 if (blobsServer) { await blobsServer.stop(); fs.rmSync(blobsDir, { recursive: true, force: true }); }

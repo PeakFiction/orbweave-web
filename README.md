@@ -8,7 +8,7 @@ It ships **empty**: no maps, no accounts. The first person to open it creates th
 
 - Everything in the desktop app's Enterprise and Classic modes, including domains (Enterprise only) and one-click reverse of a connection's direction.
 - **Stakeholders, concerns, viewpoints and views** (web only), described below.
-- **Sign-up with email confirmation**, your own password, and **two-step verification for everyone** (authenticator app plus eight one-time recovery codes).
+- **Sign-up with an emailed code**, and your own password. Sign-in is **password only** by default. **Two-step verification** (authenticator app plus eight recovery codes) and a mandatory confirmed email address exist but are **off** unless you set `REQUIRE_2FA=on` (see below).
 - **Many workspaces per person.** Whoever creates a workspace is its **superadmin**.
 - **Sharing by email**: invite someone as editor, viewer or admin. A **view-only link** needs no account; every other role does.
 - **Roles per workspace**, enforced on the server:
@@ -23,7 +23,7 @@ It ships **empty**: no maps, no accounts. The first person to open it creates th
 
 - **Review screen**: every added, edited or deleted thing with old and new values, and a picture of the map before and after. Changes that clash with someone else's later edit are flagged; the rest can still be approved.
 - **Version history** with restore and an **activity log**.
-- Security: scrypt password hashes, time-based one-time codes (TOTP) whose secrets are stored encrypted, `HttpOnly; SameSite=Strict; Secure` session cookies, rate limits and lockouts, a CSRF header check, strict content-security policy, no third-party requests.
+- Security: scrypt password hashes, optional time-based one-time codes (TOTP) whose secrets are stored encrypted, `HttpOnly; SameSite=Strict; Secure` session cookies, rate limits and lockouts, a CSRF header check, strict content-security policy, no third-party requests.
 
 ## Stakeholders, viewpoints and views
 
@@ -58,8 +58,9 @@ netlify.toml            publish directory, security headers
 
 | Name | Required | What |
 |---|---|---|
-| `SESSION_SECRET` | yes | 32+ random characters. **Never change it**: it also encrypts every authenticator secret, so changing it locks everyone out of two-step sign-in. |
-| `SETUP_KEY` | yes | 16+ characters. Creates the owner once, confirms the owner's email when no mail service exists, and recovers a locked-out owner. |
+| `SESSION_SECRET` | yes | 32+ random characters. Changing it signs everyone out, and if `REQUIRE_2FA` was ever on it also breaks every saved authenticator secret. Leave it alone. |
+| `REQUIRE_2FA` | no | `on` makes two-step verification and a confirmed email address mandatory for everyone, at their next sign-in. Anything else, or unset: password only. |
+| `SETUP_KEY` | yes | 16+ characters. Creates the owner once, and recovers a locked-out owner (and, with `REQUIRE_2FA=on` and no mail service, confirms the owner's email). |
 | `RESEND_API_KEY` or `BREVO_API_KEY` | no | turns on real email. Without one, messages go to the **Outbox** on the Owner page and the owner passes the codes and links on by hand. |
 | `MAIL_PROVIDER` | no | `resend` or `brevo`; guessed from whichever key is present. |
 | `MAIL_FROM` | no | `Orbweave <address>`. Resend without your own domain sends only from `onboarding@resend.dev`, which reaches **only your own Resend account address**. Brevo needs a sender you verified in Brevo. |

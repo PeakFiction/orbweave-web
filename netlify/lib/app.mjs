@@ -28,10 +28,13 @@ const clone = v => JSON.parse(JSON.stringify(v));
 class HttpError extends Error { constructor(status, msg, extra) { super(msg); this.status = status; this.extra = extra; } }
 const fail = (status, msg, extra) => { throw new HttpError(status, msg, extra); };
 
-export function createApp({ store, now = () => Date.now(), secret, setupKey, mailer: mailerIn } = {}) {
+export function createApp({ store, now = () => Date.now(), secret, setupKey, mailer: mailerIn, twofa } = {}) {
   const S = () => secret ?? env('SESSION_SECRET');
   const SETUP = () => setupKey ?? env('SETUP_KEY');
   const mailer = mailerIn === undefined ? createMailer() : mailerIn;
+  /* Strict mode: two-step verification (authenticator app) and a confirmed email address are required of everyone.
+     Off by default: people sign in with a password. Turn on with the environment variable REQUIRE_2FA=on. */
+  const STRICT = () => twofa !== undefined ? !!twofa : String(env('REQUIRE_2FA') || '').toLowerCase() === 'on';
   const iso = t => new Date(t).toISOString();
 
   /* ---------- helpers ---------- */
@@ -48,7 +51,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
   };
   const normUser = u => { u = String(u || '').trim().toLowerCase(); return /^[a-z0-9][a-z0-9._-]{2,31}$/.test(u) ? u : ''; };
   const cleanName = (s, max = 80) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-  const pubUser = u => ({ username: u.username, displayName: u.displayName, email: u.email || '', emailVerified: !!u.emailVerified, isOwner: !!u.isOwner, mustChange: !!u.mustChange, needEmail: !u.email || !u.emailVerified, createdAt: u.createdAt });
+  const pubUser = u => ({ username: u.username, displayName: u.displayName, email: u.email || '', emailVerified: !!u.emailVerified, isOwner: !!u.isOwner, mustChange: !!u.mustChange, needEmail: STRICT() && (!u.email || !u.emailVerified), createdAt: u.createdAt });
   const pwProblem = (pw, ...avoid) => {
     pw = String(pw ?? '');
     if (pw.length < MIN_PW) return `Use at least ${MIN_PW} characters.`;
@@ -361,7 +364,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
     if (seg === 'session' && method === 'GET') {
       const u = await authenticate(req), owner = await store.get('meta/owner'), st = await getSettings();
       let pre = null; if (!u) { const p = await preAuth(req); if (p) pre = { stage: p.st, email: p.u.email ? maskEmail(p.u.email) : '' }; }
-      return json(200, { user: u ? pubUser(u) : null, pre, setupNeeded: !owner, minPassword: MIN_PW, signup: st.signup, mail: !!mailer });
+      return json(200, { user: u ? pubUser(u) : null, pre, setupNeeded: !owner, minPassword: MIN_PW, signup: st.signup, mail: !!mailer, twofa: STRICT() });
     }
     if (seg === 'setup' && method === 'POST') {
       const b = await readJson(req); const key = SETUP();
@@ -378,6 +381,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
       await store.put(userKey(name), u, { ifNew: true }); await store.put('emailidx/' + emailKey(email), { u: name }, { ifNew: true });
       await store.put('meta/migrated2', { at: iso(now()) });
       await audit(u, 'setup', { detail: 'First owner created' });
+      if (!STRICT()) { await audit(u, 'login', { via: 'setup' }); return json(200, { ok: true, stage: 'done', user: pubUser(u) }, { 'set-cookie': issueSession(req, u) }); }
       return json(200, { ok: true, stage: 'enroll' }, { 'set-cookie': issuePre(req, u, 'enroll') });
     }
     if (seg === 'recover' && method === 'POST') {          // the owner lost the authenticator app and the recovery codes: the setup key proves control of the site
@@ -474,9 +478,11 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
       const ok = u && u.pw && !u.disabled ? await verifyPassword(b.password, u.pw) : await dummyVerify(b.password);
       if (!ok) { await noteFail(keys); await audit(null, 'login-failed', { by: idf.slice(0, 60) || '?' }); fail(401, 'Wrong email or password.'); }
       await clearFails([keys[0]]);
+      if (!STRICT()) { const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, 'login', { via: 'password' }); return json(200, { ok: true, stage: 'done', user: pubUser(fresh) }, { 'set-cookie': [issueSession(req, fresh), clearCookie(req, PRE_COOKIE)] }); }
       const stage = u.totp && u.totp.on ? 'totp' : 'enroll';
       return json(200, { ok: true, stage, email: u.email ? maskEmail(u.email) : '' }, { 'set-cookie': issuePre(req, u, stage) });
     }
+    if (!STRICT() && (seg === '2fa' || (seg === 'login' && parts[1] === '2fa'))) fail(404, 'Two-step verification is switched off on this site.');
     if (seg === 'login' && parts[1] === '2fa' && method === 'POST') {
       const b = await readJson(req, 5000); const pre = await preAuth(req);
       if (!pre || pre.st !== 'totp') fail(401, 'Sign in again.', { restart: true });
@@ -573,7 +579,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
       return json(200, { ok: true, user: pubUser(nu) });
     }
     if (me.mustChange) fail(403, 'Choose a new password first.', { mustChange: true });
-    if (!me.email || !me.emailVerified) fail(403, 'Add and confirm your email address first.', { needEmail: true });
+    if (STRICT() && (!me.email || !me.emailVerified)) fail(403, 'Add and confirm your email address first.', { needEmail: true });
 
     /* ================= owner ================= */
     if (seg === 'owner') return ownerRoutes(req, me, parts, method);

@@ -10,8 +10,8 @@ import { createMemoryStore } from '../netlify/lib/store.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
-export function startDev({ port = 0, secret = 's'.repeat(40), setupKey = 'local-setup-key-123456', store = createMemoryStore(), mailer } = {}) {
-  const app = createApp({ store, secret, setupKey, mailer });   // mailer undefined: from the environment; null: manual mode (Owner outbox); or an object with send()
+export function startDev({ port = 0, secret = 's'.repeat(40), setupKey = 'local-setup-key-123456', store = createMemoryStore(), mailer, twofa = true } = {}) {
+  const app = createApp({ store, secret, setupKey, mailer, twofa });   // tests run in strict mode unless told otherwise; `npm run local` follows REQUIRE_2FA   // mailer undefined: from the environment; null: manual mode (Owner outbox); or an object with send()
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/api/')) {
@@ -27,6 +27,6 @@ export function startDev({ port = 0, secret = 's'.repeat(40), setupKey = 'local-
   return new Promise(r => server.listen(port, '127.0.0.1', () => r({ server, port: server.address().port, setupKey, secret, close: () => new Promise(c => server.close(c)) })));
 }
 if (process.argv[1] && process.argv[1].endsWith('dev-server.mjs')) {
-  const s = await startDev({ port: +process.argv[2] || 8888 });
+  const s = await startDev({ port: +process.argv[2] || 8888, twofa: String(process.env.REQUIRE_2FA || '').toLowerCase() === 'on' });
   console.log(`http://localhost:${s.port}   setup key: ${s.setupKey}`);
 }

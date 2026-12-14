@@ -23,6 +23,7 @@ try {
   ok(await o.evaluate(() => stakeholders.length === 1 && stakeholders[0].name === 'Security officer' && concerns.length === 1 && concerns[0].stakeholders.length === 1), 'a stakeholder and a concern were added and linked');
   await o.click('#mbox [data-aradd="co"]'); await sleep(250); await o.keyboard.type('Cost of change'); await sleep(100);
 
+  await o.screenshot({ path: SHOTS + '/e2e-registry.png' });
   await o.click('#mbox [data-arsub="coverage"]'); await sleep(250);
   ok(await o.$eval('#mbox .eastats', e => /2\s*concerns/.test(e.textContent) && /2\s*have no view/.test(e.textContent)), 'coverage starts with both concerns uncovered');
 
@@ -40,6 +41,7 @@ try {
   await o.click('#mbox [data-arsub="coverage"]'); await sleep(250);
   ok(await o.$eval('#mbox .eastats', e => /1\s*have a view/.test(e.textContent) && /1\s*have no view/.test(e.textContent)), 'coverage now shows one concern answered and one not');
   ok(await o.$eval('#mbox .scroll', e => /Cost of change/.test(e.textContent)), 'the unanswered concern is named');
+  await o.screenshot({ path: SHOTS + '/e2e-settings-coverage.png' });
 
   /* ---- your own viewpoint, by category ---- */
   await o.click('#mbox [data-arsub="viewpoints"]'); await o.click('#mbox [data-arnewvp]'); await ready(o, '#mbox [data-arf="vp.name"]');
