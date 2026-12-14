@@ -34,10 +34,6 @@ export function createMailer({ fetchImpl = globalThis.fetch, getEnv = env } = {}
 /* the wording of every message */
 const sign = '\n\nOrbweave';
 export const templates = {
-  verify: ({ code }) => ({ subject: 'Your Orbweave verification code', text: `Your verification code is ${code}\n\nIt works for 15 minutes. If you did not ask for it, ignore this message.${sign}` }),
-  reset: ({ code }) => ({ subject: 'Reset your Orbweave password', text: `Your password reset code is ${code}\n\nIt works for 15 minutes. If you did not ask for it, ignore this message; your password stays as it is.${sign}` }),
-  email: ({ code }) => ({ subject: 'Confirm your email address for Orbweave', text: `Your confirmation code is ${code}\n\nIt works for 15 minutes.${sign}` }),
-  already: () => ({ subject: 'You already have an Orbweave account', text: `Someone, probably you, tried to create an Orbweave account with this address, but one already exists. Sign in instead, or use "Forgot password" on the sign-in page.${sign}` }),
   invite: ({ by, ws, role, link }) => ({ subject: `${by} invited you to ${ws} on Orbweave`, text: `${by} invited you to the workspace "${ws}" as ${role}.\n\nCreate your account to accept:\n${link}\n\nThe link works for 14 days and only with this email address.${sign}` }),
   added: ({ by, ws, role, link }) => ({ subject: `${by} added you to ${ws} on Orbweave`, text: `${by} gave you access to the workspace "${ws}" as ${role}.\n\nOpen Orbweave and sign in:\n${link}${sign}` }),
   viewlink: ({ by, ws, link }) => ({ subject: `${by} shared ${ws} with you (view only)`, text: `${by} shared the workspace "${ws}" with you. You can look at it, but not change it, and you do not need an account.\n\nOpen it here:\n${link}\n\nAnyone who has this link can view the workspace, so do not forward it.${sign}` }),

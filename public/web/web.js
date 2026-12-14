@@ -70,39 +70,51 @@
     W.user = r.user;
   }
 
-  /* an address for people who never had one (accounts from before this version) or who change it */
-  async function emailFlow(reason) {
-    let email = (W.user && W.user.email) || '', manual = false, canKey = false;
-    for (;;) {
-      const a = await showForm({ title: 'Add your email address', intro: esc(reason || 'Your email address is how you sign in, how people invite you to their workspaces and how you get back in if you forget your password. We send a code to check that it is yours.'),
-        fields: [{ id: 'e', label: 'Email address', type: 'email', ac: 'email', value: email }, { id: 'p', label: 'Your password', type: 'password', ac: 'current-password' }], submit: 'Send the code', links: [{ id: 'out', label: 'Sign out' }],
-        onSubmit: async v => { const r = await W.api('POST', '/email', { email: v.e, password: v.p }); return r.ok ? { ok: true, email: v.e, manual: r.body.manual, canKey: r.body.canUseSetupKey } : { error: r.body.error || 'Could not send the code.' }; } });
-      if (a.link === 'out') { await signOutNow(); location.reload(); await never(); }
-      email = a.email; manual = a.manual; canKey = a.canKey;
-      for (;;) {
-        const c = await showForm({ title: 'Enter the code', intro: manual ? (canKey ? 'No mail service is connected, so nothing was sent. As the owner you can confirm this address with your setup key.' : 'No mail service is connected, so nothing was sent. The owner can see your code on the Owner page, under Outbox, and pass it on to you.') : `We sent a 6-digit code to <b>${esc(email)}</b>. It works for 15 minutes.`,
-          fields: [{ id: 'c', label: '6-digit code', ac: 'one-time-code', inputmode: 'numeric', max: 7 }], submit: 'Confirm the address', links: [...(canKey ? [{ id: 'key', label: 'Confirm with the setup key instead' }] : []), { id: 'other', label: 'Use a different address' }],
-          onSubmit: async v => { const r = await W.api('POST', '/email/verify', { code: v.c }); return r.ok ? { ok: true, user: r.body.user } : { error: r.body.error || 'That code did not work.', clear: false }; } });
-        if (c.link === 'other') break;
-        if (c.link === 'key') {
-          const k = await showForm({ title: 'Setup key', intro: 'The SETUP_KEY you stored in Netlify. Only the owner can confirm an address this way, and only while no mail service is connected.', fields: [{ id: 'k', label: 'Setup key', type: 'password' }], submit: 'Confirm the address', links: [{ id: 'back', label: 'Back' }],
-            onSubmit: async v => { const r = await W.api('POST', '/email/verify', { setupKey: v.k }); return r.ok ? { ok: true, user: r.body.user } : { error: r.body.error || 'That did not work.' }; } });
-          if (k.link === 'back') continue; W.user = k.user; return;
-        }
-        W.user = c.user; return;
-      }
-    }
+  /* passkeys (WebAuthn): the browser does the work, the server checks the result */
+  const pkBuf = s => { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); s += '='.repeat((4 - s.length % 4) % 4); const bin = atob(s), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return a.buffer; };
+  const pkStr = b => { const a = new Uint8Array(b); let t = ''; for (const x of a) t += String.fromCharCode(x); return btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+  const pkSupported = () => !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create);
+  const pkError = e => e && e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e && e.name === 'InvalidStateError' ? 'That passkey is already registered on this device.' : e && e.name === 'SecurityError' ? 'This browser refused the passkey for this address.' : 'The passkey did not work: ' + ((e && e.message) || 'unknown error');
+  async function pkCreate(o) {
+    const c = await navigator.credentials.create({ publicKey: { ...o, challenge: pkBuf(o.challenge), user: { ...o.user, id: pkBuf(o.user.id) }, excludeCredentials: (o.excludeCredentials || []).map(x => ({ ...x, id: pkBuf(x.id) })) } });
+    return { id: c.id, response: { clientDataJSON: pkStr(c.response.clientDataJSON), attestationObject: pkStr(c.response.attestationObject) }, transports: c.response.getTransports ? c.response.getTransports() : [] };
+  }
+  async function pkGet(o) {
+    const c = await navigator.credentials.get({ publicKey: { ...o, challenge: pkBuf(o.challenge), allowCredentials: (o.allowCredentials || []).map(x => ({ ...x, id: pkBuf(x.id) })) } });
+    return { id: c.id, response: { clientDataJSON: pkStr(c.response.clientDataJSON), authenticatorData: pkStr(c.response.authenticatorData), signature: pkStr(c.response.signature) } };
+  }
+  const deviceName = () => { const u = navigator.userAgent || ''; const b = /Firefox/.test(u) ? 'Firefox' : /Edg\//.test(u) ? 'Edge' : /Chrome/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'Browser'; const o = /Mac/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : /Android/.test(u) ? 'Android' : /iPhone|iPad/.test(u) ? 'iPhone' : /Linux/.test(u) ? 'Linux' : ''; return (b + (o ? ' on ' + o : '')).slice(0, 40); };
+  /* register a passkey: begin -> browser -> finish. Returns { ok, body } or { error } */
+  async function registerPasskey(extra) {
+    const b = await W.api('POST', '/passkey/register/begin', extra || {}); if (!b.ok) return { error: b.body.error || 'Could not start.', restart: !!b.body.restart };
+    let cred; try { cred = await pkCreate(b.body.options); } catch (e) { return { error: pkError(e) }; }
+    const f = await W.api('POST', '/passkey/register/finish', { credential: cred, name: deviceName() }); return f.ok ? { ok: true, body: f.body } : { error: f.body.error || 'The passkey was not accepted.', restart: !!f.body.restart };
+  }
+  async function loginPasskey() {
+    const b = await W.api('POST', '/passkey/login/begin'); if (!b.ok) return { error: b.body.error || 'Could not start.', restart: !!b.body.restart };
+    let cred; try { cred = await pkGet(b.body.options); } catch (e) { return { error: pkError(e) }; }
+    const f = await W.api('POST', '/passkey/login/finish', { credential: cred }); return f.ok ? { ok: true } : { error: f.body.error || 'The passkey was not accepted.', restart: !!f.body.restart };
   }
 
-  /* two-step verification: authenticator app, with recovery codes */
+  /* second step: the authenticator app, a passkey, or a recovery code */
   async function totpScreen(pre) {
-    let useRec = false;
+    const methods = (pre && pre.methods) || ['totp'], hasT = methods.includes('totp'), hasP = methods.includes('passkey') && pkSupported(); let useRec = false, note = '';
+    if (methods.includes('passkey') && !pkSupported() && !hasT) note = 'This browser cannot use passkeys. Use a recovery code, or open Orbweave in a browser that supports them.';
     for (;;) {
-      const r = await showForm({ title: 'Two-step verification', intro: useRec ? 'Enter one of the recovery codes you saved when you set up. Each works once.' : `Open your authenticator app and enter the 6-digit code for Orbweave${pre && pre.email ? ' (' + esc(pre.email) + ')' : ''}.`,
-        fields: [useRec ? { id: 'c', label: 'Recovery code', max: 12 } : { id: 'c', label: '6-digit code', ac: 'one-time-code', inputmode: 'numeric', max: 7 }], submit: 'Continue',
-        links: [{ id: 'toggle', label: useRec ? 'Use the authenticator app' : 'I lost my phone: use a recovery code' }, { id: 'back', label: 'Back to sign in' }],
-        onSubmit: async v => { const r = await W.api('POST', '/login/2fa', useRec ? { recovery: v.c } : { code: v.c }); if (r.ok) return { ok: true, left: r.body.recoveryLeft }; if (r.body.restart) return { ok: true, restart: true }; return { error: r.body.error || 'That did not work.' }; } });
-      if (r.link === 'toggle') { useRec = !useRec; continue; }
+      const who = pre && pre.email ? ' (' + esc(pre.email) + ')' : '';
+      const showCode = useRec || hasT;
+      const intro = (note ? `<p class="wwarn">${esc(note)}</p>` : '') + (useRec ? '<p>Enter one of the recovery codes you saved when you set up. Each works once.</p>' : hasT && hasP ? `<p>Enter the 6-digit code from your authenticator app${who}, or use a passkey.</p>` : hasT ? `<p>Open your authenticator app and enter the 6-digit code for Orbweave${who}.</p>` : `<p>Confirm it is you with your passkey${who}: fingerprint, face, screen lock or security key.</p>`);
+      const links = [];
+      if (!useRec && hasP && hasT) links.push({ id: 'pk', label: 'Use a passkey instead' });
+      if (!useRec) links.push({ id: 'toggle', label: 'I lost my device: use a recovery code' }); else links.push({ id: 'toggle', label: hasT ? 'Use the authenticator app' : 'Use my passkey' });
+      links.push({ id: 'back', label: 'Back to sign in' });
+      const r = await showForm({ title: 'Second step', intro,
+        fields: showCode ? [useRec ? { id: 'c', label: 'Recovery code', max: 12 } : { id: 'c', label: '6-digit code', ac: 'one-time-code', inputmode: 'numeric', max: 7 }] : [], submit: showCode ? 'Continue' : (hasP ? 'Use my passkey' : ''), links,
+        onSubmit: async v => {
+          if (!showCode) { const k = await loginPasskey(); if (k.ok) return { ok: true }; if (k.restart) return { ok: true, restart: true }; return { error: k.error }; }
+          const r = await W.api('POST', '/login/2fa', useRec ? { recovery: v.c } : { code: v.c }); if (r.ok) return { ok: true, left: r.body.recoveryLeft }; if (r.body.restart) return { ok: true, restart: true }; return { error: r.body.error || 'That did not work.' }; } });
+      if (r.link === 'toggle') { useRec = !useRec; note = ''; continue; }
+      if (r.link === 'pk') { const k = await loginPasskey(); if (k.ok || k.restart) return; note = k.error; continue; }
       if (r.link === 'back') { await signOutNow(); return; }
       if (r.left !== undefined && r.left <= 2) setTimeout(() => toast(r.left ? `Only ${r.left} recovery code${r.left === 1 ? '' : 's'} left. Make new ones under Account.` : 'That was your last recovery code. Make new ones under Account.', { warn: true, ms: 10000 }), 1500);
       return;
@@ -110,15 +122,34 @@
   }
   const codesHTML = codes => `<div class="rcodes">${codes.map(c => `<code>${esc(c)}</code>`).join('')}</div>`;
   async function enrollScreen() {
+    let note = '';
+    for (;;) {
+      const el = loginShell(), canPk = pkSupported();
+      el.innerHTML = `<div class="lbox glass wide"><div class="logo"><b>ORBWEAVE</b><span>Enterprise</span></div><h2>Choose your second step</h2>
+        <div class="lintro"><p>Every sign-in needs a second step after the password, so a stolen password alone is not enough. Pick one now. You can add the other later under Account.</p>${note ? `<p class="wwarn">${esc(note)}</p>` : ''}</div>
+        <div class="choice"><button class="btn primary lgo" data-c="pk" ${canPk ? '' : 'disabled'}>Use a passkey</button><p class="muted sm">Fingerprint, face, screen lock or a security key. Nothing to type. ${canPk ? '' : 'This browser does not support passkeys.'}</p>
+        <button class="btn lgo" data-c="app">Use an authenticator app</button><p class="muted sm">Google Authenticator, Microsoft Authenticator, 1Password, Authy and similar: a 6-digit code every time you sign in.</p></div>
+        <div class="llinks"><button type="button" class="lnk2" data-c="out">Cancel and sign out</button></div></div>`;
+      const pick = await new Promise(res => $$('[data-c]', el).forEach(b => b.addEventListener('click', () => res(b.dataset.c))));
+      if (pick === 'out') { await signOutNow(); return; }
+      if (pick === 'pk') {
+        const r = await registerPasskey(); if (r.ok) { await recoveryScreen(r.body.recovery); return; }
+        if (r.restart) { await signOutNow(); await msgCard('Sign in again', esc(r.error || 'Your sign-in expired.'), [{ id: 'ok', label: 'Back to sign in' }]); return; }
+        note = r.error; continue;
+      }
+      const done = await enrollApp(); if (done !== 'choice') return;
+    }
+  }
+  async function enrollApp() {
     const b = await W.api('POST', '/2fa/begin');
     if (!b.ok) { await signOutNow(); await msgCard('Sign in again', esc(b.body.error || 'Your sign-in expired.'), [{ id: 'ok', label: 'Back to sign in' }]); return; }
     const qr = window.OrbQR ? (() => { try { return OrbQR.svg(b.body.uri, { label: 'Authenticator set-up code' }); } catch (_) { return ''; } })() : '';
     const r = await showForm({ title: 'Set up two-step verification', wide: true,
       intro: `<p>Every sign-in needs a code from an app on your phone, so a stolen password alone is not enough.</p><ol class="steps"><li>Install an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy…).</li><li>Add an account in it: scan the picture, or type the key by hand.</li><li>Enter the 6-digit code it shows below.</li></ol>
         <div class="qrbox">${qr ? `<div class="qr">${qr}</div>` : ''}<div><div class="muted sm">Key for typing by hand</div><code class="skey" id="l-skey">${esc(spaced(b.body.secret))}</code></div></div>`,
-      fields: [{ id: 'c', label: '6-digit code from the app', ac: 'one-time-code', inputmode: 'numeric', max: 7 }], submit: 'Turn on two-step verification', links: [{ id: 'back', label: 'Cancel and sign out' }],
+      fields: [{ id: 'c', label: '6-digit code from the app', ac: 'one-time-code', inputmode: 'numeric', max: 7 }], submit: 'Turn on two-step verification', links: [{ id: 'back', label: 'Choose a different second step' }],
       onSubmit: async v => { const r = await W.api('POST', '/2fa/confirm', { code: v.c }); if (r.ok) return { ok: true, recovery: r.body.recovery }; if (r.body.restart || r.body.restart2fa) return { ok: true, restart: true }; return { error: r.body.error || 'That code did not work.', clear: false }; } });
-    if (r.link === 'back') { await signOutNow(); return; }
+    if (r.link === 'back') return 'choice';
     if (r.recovery) await recoveryScreen(r.recovery);
   }
   async function recoveryScreen(codes) {
@@ -139,36 +170,16 @@
   async function publicScreen(v, s) {
     const goLogin = (msg, id) => ({ name: 'login', msg, id });
     if (v.name === 'login') {
-      const open = s.signup === 'open';
       const r = await showForm({ title: 'Sign in', intro: esc(v.msg || ''), fields: [{ id: 'id', label: 'Email', ac: 'username', max: 254, value: v.id || '' }, { id: 'p', label: 'Password', type: 'password', ac: 'current-password' }], submit: 'Continue',
-        links: [...(open ? [{ id: 'signup', label: 'Create an account' }] : []), { id: 'forgot', label: 'Forgot your password?' }],
-        note: open ? '' : (s.signup === 'closed' ? 'New accounts are switched off on this site.' : 'Accounts are by invitation: open the link in the invitation email you received.'),
+        links: [],
+        note: s.signup === 'closed' ? 'New accounts are switched off on this site.' : 'Accounts are by invitation: open the invitation link you were sent, or ask the site owner for an account. Forgot your password? The site owner can reset it for you.',
         onSubmit: async x => { const r = await W.api('POST', '/login', { id: x.id, password: x.p }); return r.ok ? { ok: true } : { error: r.body.error || 'Could not sign in.' }; } });
-      if (r.link === 'signup') return { name: 'signup' }; if (r.link === 'forgot') return { name: 'forgot' }; return v;
-    }
-    if (v.name === 'signup') {
-      const r = await showForm({ title: 'Create your account', intro: 'We send a 6-digit code to your email address to check that it is yours. You choose your password on the next screen.', fields: [{ id: 'd', label: 'Your name', ac: 'name', max: 60 }, { id: 'e', label: 'Email address', type: 'email', ac: 'email', max: 254, value: v.email || '' }], submit: 'Send the code', links: [{ id: 'back', label: 'I already have an account' }],
-        onSubmit: async x => { const r = await W.api('POST', '/signup', { email: x.e, displayName: x.d }); return r.ok ? { ok: true, email: x.e, manual: r.body.manual } : { error: r.body.error || 'Could not create the account.', clear: false }; } });
-      if (r.link === 'back') return goLogin(); return { name: 'verify', email: r.email, manual: r.manual };
-    }
-    if (v.name === 'verify' || v.name === 'resetcode') {
-      const reset = v.name === 'resetcode';
-      const r = await showForm({ title: reset ? 'Choose a new password' : 'Confirm your email address', intro: v.manual ? 'No mail service is connected on this site, so no email was sent. Ask the site owner for your code: they can see it on the Owner page.' : `We sent a 6-digit code to <b>${esc(v.email)}</b>. It works for 15 minutes.`,
-        fields: [{ id: 'c', label: '6-digit code', ac: 'one-time-code', inputmode: 'numeric', max: 7 }, { id: 'p', label: `${reset ? 'New password' : 'Choose a password'} (at least ${W.minPw || 12} characters)`, type: 'password', ac: 'new-password' }, { id: 'p2', label: 'Repeat the password', type: 'password', ac: 'new-password' }], submit: reset ? 'Set the password' : 'Create my account',
-        links: [{ id: 'resend', label: 'Send a new code' }, { id: 'back', label: 'Back' }],
-        onSubmit: async x => { if (x.p !== x.p2) return { error: 'The two passwords do not match.', clear: true }; const r = await W.api('POST', reset ? '/reset/confirm' : '/verify', { email: v.email, code: x.c, password: x.p }); return r.ok ? { ok: true } : { error: r.body.error || 'That did not work.', clear: false }; } });
-      if (r.link === 'back') return goLogin(); if (r.link === 'resend') { const q = await W.api('POST', reset ? '/reset' : '/verify/resend', { email: v.email }); return { ...v, manual: !!(q.body && q.body.manual), note: 'A new code was sent.' }; }
-      return goLogin(reset ? 'Your password was changed. Sign in with it.' : 'Your account is ready. Sign in to finish setting it up.', v.email);
-    }
-    if (v.name === 'forgot') {
-      const r = await showForm({ title: 'Forgot your password?', intro: 'Enter your email address and we send you a code to choose a new one. You still need your authenticator app to sign in afterwards.', fields: [{ id: 'e', label: 'Email address', type: 'email', ac: 'email', max: 254 }], submit: 'Send the code', links: [{ id: 'back', label: 'Back to sign in' }],
-        onSubmit: async x => { const r = await W.api('POST', '/reset', { email: x.e }); return r.ok ? { ok: true, email: x.e, manual: r.body.manual } : { error: r.body.error || 'Could not send the code.', clear: false }; } });
-      if (r.link === 'back') return goLogin(); return { name: 'resetcode', email: r.email, manual: r.manual };
+      return v;
     }
     if (v.name === 'invite') {
       const tok = v.token, pv = await W.api('GET', '/invite/' + encodeURIComponent(tok));
       if (!pv.ok) { await msgCard('This invitation is not valid any more', 'It may have expired (invitations last 14 days) or been withdrawn. Ask the person who invited you to send a new one.', [{ id: 'go', label: 'Go to sign in' }]); clearHash(); return goLogin(); }
-      const r = await showForm({ title: `Join ${pv.body.workspace}`, intro: `<b>${esc(pv.body.by)}</b> invited you to <b>${esc(pv.body.workspace)}</b> as <b>${esc(pv.body.role)}</b>. Create your account to accept: your email address is already confirmed by this invitation.`,
+      const r = await showForm({ title: `Join ${pv.body.workspace}`, intro: `<b>${esc(pv.body.by)}</b> invited you to <b>${esc(pv.body.workspace)}</b> as <b>${esc(pv.body.role)}</b>. Create your account to accept: the invitation link is what lets you in, so no code is sent anywhere.`,
         fields: [{ id: 'e', label: 'Email address', value: pv.body.email, readonly: true }, { id: 'd', label: 'Your name', ac: 'name', max: 60 }, { id: 'p', label: `Choose a password (at least ${W.minPw || 12} characters)`, type: 'password', ac: 'new-password' }, { id: 'p2', label: 'Repeat the password', type: 'password', ac: 'new-password' }], submit: 'Create my account', links: [{ id: 'have', label: 'I already have an account' }],
         onSubmit: async x => { if (x.p !== x.p2) return { error: 'The two passwords do not match.' }; const a = await W.api('POST', '/signup', { email: pv.body.email, displayName: x.d, invite: tok }); if (!a.ok) return { error: a.body.error || 'Could not create the account.', clear: false };
           const j = await W.api('POST', '/join', { email: pv.body.email, invite: tok, password: x.p }); return j.ok ? { ok: true } : { error: j.body.error || 'Could not create the account.', clear: false }; } });
@@ -199,7 +210,6 @@
       if (s.user) {
         W.user = s.user;
         if (s.user.mustChange) { await forcedChange(); s = await getSession(); continue; }
-        if (s.user.needEmail) { await emailFlow(); s = await getSession(); continue; }
         hideLogin(); return;
       }
       if (s.pre) { if (s.pre.stage === 'enroll') await enrollScreen(); else await totpScreen(s.pre); s = await getSession(); if (!s.user && !s.pre) v = { name: 'login', msg: '' }; continue; }
@@ -223,7 +233,6 @@
     updateAll(); if (store.pending && typeof persist === 'function') persist();
   });
   W.on('mustchange', () => { if (!relogging) forcedChange('Choose a new password to continue.'); });
-  W.on('needemail', () => { if (!relogging) emailFlow(); });
   /* ---------------------------------------------------------------- panels */
   let panelEl = null, panelState = { title: '', back: null };
   function panelShell() {
@@ -338,7 +347,7 @@
   }
 
   /* --- activity --- */
-  const ACT = { signup: 'created an account', '2fa-enrolled': 'turned on two-step verification', '2fa-failed': 'failed a two-step check', 'password-reset': 'reset their password', 'email-set': 'confirmed an email address', 'owner-recover': 'recovered the owner account', 'role-create': 'created a role', 'role-update': 'changed a role', 'role-delete': 'deleted a role', 'member-role': 'changed someone\u2019s role', 'member-remove': 'removed someone', 'member-leave': 'left the workspace', 'member-add': 'added someone', 'ws-transfer': 'handed the workspace over', invite: 'invited someone', 'invite-link': 'sent a view-only link', 'invite-revoke': 'withdrew an invitation', 'link-revoke': 'withdrew a view-only link', 'invite-accepted': 'accepted an invitation', settings: 'changed the site settings', 'user-create': 'created an account', 'user-update': 'changed an account', 'user-delete': 'deleted an account', login: 'signed in', 'login-failed': 'failed sign-in', setup: 'created the owner account', save: 'saved changes', 'ws-create': 'created a workspace', 'ws-rename': 'renamed a workspace', 'ws-delete': 'deleted a workspace', 'ws-restore': 'restored an earlier version', 'change-submit': 'sent changes for review', 'change-approve': 'approved changes', 'change-reject': 'rejected changes', 'change-withdraw': 'withdrew changes', 'user-create': 'created a user', 'user-update': 'changed a user', 'user-delete': 'deleted a user', 'password-change': 'changed their password' };
+  const ACT = { signup: 'created an account', '2fa-enrolled': 'turned on two-step verification', '2fa-failed': 'failed a two-step check', 'password-reset': 'reset their password', 'passkey-added': 'added a passkey', 'passkey-removed': 'removed a passkey', 'totp-added': 'set up an authenticator app', 'totp-removed': 'removed the authenticator app', 'owner-recover': 'recovered the owner account', 'role-create': 'created a role', 'role-update': 'changed a role', 'role-delete': 'deleted a role', 'member-role': 'changed someone\u2019s role', 'member-remove': 'removed someone', 'member-leave': 'left the workspace', 'member-add': 'added someone', 'ws-transfer': 'handed the workspace over', invite: 'invited someone', 'invite-link': 'sent a view-only link', 'invite-revoke': 'withdrew an invitation', 'link-revoke': 'withdrew a view-only link', 'invite-accepted': 'accepted an invitation', settings: 'changed the site settings', 'user-create': 'created an account', 'user-update': 'changed an account', 'user-delete': 'deleted an account', login: 'signed in', 'login-failed': 'failed sign-in', setup: 'created the owner account', save: 'saved changes', 'ws-create': 'created a workspace', 'ws-rename': 'renamed a workspace', 'ws-delete': 'deleted a workspace', 'ws-restore': 'restored an earlier version', 'change-submit': 'sent changes for review', 'change-approve': 'approved changes', 'change-reject': 'rejected changes', 'change-withdraw': 'withdrew changes', 'user-create': 'created a user', 'user-update': 'changed a user', 'user-delete': 'deleted a user', 'password-change': 'changed their password' };
   function activityHTML(events, intro) {
     const rows = events.map(e => {
       let more = '';
@@ -462,19 +471,18 @@
     if (own.tab === 'overview') {
       const r = await W.api('GET', '/owner/overview'); if (!r.ok) return setBody(errBox(r.body.error || 'Could not load.'));
       const o = r.body, st = o.settings;
-      body = `<div class="stats"><div><b>${o.accounts}</b><span>accounts</span></div><div><b>${o.workspaces}</b><span>workspaces</span></div><div><b>${o.pending}</b><span>waiting to confirm email</span></div><div><b>${o.outbox}</b><span>unsent messages</span></div></div>
+      body = `<div class="stats"><div><b>${o.accounts}</b><span>accounts</span></div><div><b>${o.workspaces}</b><span>workspaces</span></div><div><b>${o.pending}</b><span>invitations not accepted</span></div><div><b>${o.outbox}</b><span>unsent messages</span></div></div>
         <h4>Email</h4>${o.mail ? `<p>Sending through <b>${esc(o.mail.kind)}</b> from <b>${esc(o.mail.from || '(no sender set)')}</b>.</p><div class="uform"><div><label class="l" for="tm">Send a test message to</label><input class="f" id="tm" type="email" value="${esc(W.user.email)}"></div><div class="go"><button class="btn" data-w="otest">Send a test</button></div></div><p class="muted sm" id="tmr"></p>`
-          : `<div class="wwarn">No mail service is connected. Codes and invitations are <b>not</b> emailed: they wait in the <button class="lnk" data-w="otab" data-t="outbox">Outbox</button> for you to pass on by hand, so public sign-up cannot work yet. Connect Resend or Brevo (see SETUP.md), then redeploy.</div>`}
-        <h4>Who can create an account</h4><div class="uform"><div><label class="l" for="os">Sign-up</label><select class="f" id="os"><option value="invite" ${st.signup === 'invite' ? 'selected' : ''}>By invitation only</option><option value="open" ${st.signup === 'open' ? 'selected' : ''}>Anyone, with an email code</option><option value="closed" ${st.signup === 'closed' ? 'selected' : ''}>Nobody (only you add accounts)</option></select></div>
+          : `<div class="wwarn">No mail service is connected, which is fine: no sign-in step needs email. Invitations are not emailed; they wait in the <button class="lnk" data-w="otab" data-t="outbox">Outbox</button>, where you copy the link and pass it on by hand. Connecting Resend or Brevo (see SETUP.md) only makes invitations arrive by email.</div>`}
+        <h4>Who can create an account</h4><div class="uform"><div><label class="l" for="os">Sign-up</label><select class="f" id="os"><option value="invite" ${st.signup === 'invite' ? 'selected' : ''}>By invitation only</option><option value="closed" ${st.signup === 'closed' ? 'selected' : ''}>Nobody (only you add accounts; invitation links stop working)</option></select></div>
           <div><label class="l" for="om">Workspaces per person</label><input class="f" id="om" type="number" min="1" max="100" value="${st.maxWorkspaces}"></div><div class="go"><button class="btn primary" data-w="osave">Save</button></div></div>
-        ${st.signup === 'open' && !o.mail ? '<div class="wwarn">Sign-up is open but no mail service is connected: nobody can confirm an email address except through you.</div>' : ''}
         <p class="muted sm">${W.twofa ? 'Every account needs two-step verification. ' : ''}Each workspace is stored on this site (Netlify Blobs); there is no per-person storage limit besides about 4.5 MB per workspace and the number above.</p>`;
     } else if (own.tab === 'accounts') {
       const r = await W.api('GET', '/owner/accounts'); if (!r.ok) return setBody(errBox(r.body.error || 'Could not load.'));
       const rows = r.body.accounts.map(u => { const self = u.username === W.user.username;
         return `<tr class="${u.disabled ? 'dis' : ''}"><td><b>${esc(u.displayName)}</b> ${u.isOwner ? '<span class="rb sup">owner</span>' : ''}${self ? ' <span class="muted sm">you</span>' : ''}<div class="muted sm">${esc(u.email || 'no email yet')} · @${esc(u.username)}${u.legacyRole ? ' · was ' + esc(u.legacyRole) : ''}</div></td>
-          <td class="sm">${u.pending ? '<span class="tagw">not confirmed</span>' : u.disabled ? '<span class="tagw">disabled</span>' : 'active'}<div class="muted">${u.pending || !W.twofa ? '' : (u.twofa ? '2FA on' : '2FA not set up')}${u.email && !u.emailVerified ? (W.twofa ? ' · ' : '') + 'email unconfirmed' : ''}${u.workspaces ? ' · ' + u.workspaces + ' workspace' + (u.workspaces === 1 ? '' : 's') : ''}</div></td>
-          <td class="ra">${self ? '' : `${u.email && !u.emailVerified ? `<button class="btn sm" data-w="ou" data-do="verify" data-u="${esc(u.username)}">Confirm email</button> ` : ''}${W.twofa && u.twofa ? `<button class="btn sm" data-w="ou" data-do="2fa" data-u="${esc(u.username)}">Reset 2FA…</button> ` : ''}<button class="btn sm" data-w="ou" data-do="pw" data-u="${esc(u.username)}">Reset password…</button> <button class="btn sm" data-w="ou" data-do="own" data-u="${esc(u.username)}" data-v="${u.isOwner ? 0 : 1}">${u.isOwner ? 'Remove owner' : 'Make owner'}</button> <button class="btn sm" data-w="ou" data-do="dis" data-u="${esc(u.username)}" data-v="${u.disabled ? 0 : 1}">${u.disabled ? 'Enable' : 'Disable'}</button> <button class="btn sm ghost" data-w="ou" data-do="del" data-u="${esc(u.username)}">Delete…</button>`}</td></tr>`; }).join('');
+          <td class="sm">${u.pending ? '<span class="tagw">invitation not accepted</span>' : u.disabled ? '<span class="tagw">disabled</span>' : 'active'}<div class="muted">${u.pending || !W.twofa ? '' : (u.twofa ? (u.methods || []).map(m => m === 'totp' ? 'authenticator app' : 'passkey').join(' + ') : '2FA not set up')}${u.workspaces ? ' · ' + u.workspaces + ' workspace' + (u.workspaces === 1 ? '' : 's') : ''}</div></td>
+          <td class="ra">${self ? '' : `${W.twofa && u.twofa ? `<button class="btn sm" data-w="ou" data-do="2fa" data-u="${esc(u.username)}">Reset 2FA…</button> ` : ''}<button class="btn sm" data-w="ou" data-do="pw" data-u="${esc(u.username)}">Reset password…</button> <button class="btn sm" data-w="ou" data-do="own" data-u="${esc(u.username)}" data-v="${u.isOwner ? 0 : 1}">${u.isOwner ? 'Remove owner' : 'Make owner'}</button> <button class="btn sm" data-w="ou" data-do="dis" data-u="${esc(u.username)}" data-v="${u.disabled ? 0 : 1}">${u.disabled ? 'Enable' : 'Disable'}</button> <button class="btn sm ghost" data-w="ou" data-do="del" data-u="${esc(u.username)}">Delete…</button>`}</td></tr>`; }).join('');
       body = `<h4>Add an account</h4><div class="uform"><div><label class="l" for="na-e">Email</label><input class="f" id="na-e" type="email" maxlength="254" autocomplete="off"></div><div><label class="l" for="na-d">Name</label><input class="f" id="na-d" maxlength="60" autocomplete="off"></div><div class="go"><button class="btn primary" data-w="onew">Create</button></div></div>
         <p class="muted sm">They get a temporary password from you, choose their own at first sign-in${W.twofa ? ', and set up two-step verification' : ''}.</p><h4>Accounts (${r.body.accounts.length})</h4><table class="wt"><tbody>${rows}</tbody></table>`;
     } else if (own.tab === 'workspaces') {
@@ -505,10 +513,9 @@
     }
     if (k === 'ou') {
       const u = a.dataset.u, act = a.dataset.do, patch = async (b, m) => { const r = await W.api('PATCH', '/owner/accounts/' + encodeURIComponent(u), b); toast(r.ok ? m : (r.body.error || 'Could not change the account.'), { warn: !r.ok, ms: 6000 }); renderOwner(); return r.ok; };
-      if (act === 'verify') return patch({ verifyEmail: true }, 'Email marked as confirmed.');
       if (act === 'dis') return patch({ disabled: a.dataset.v === '1' }, a.dataset.v === '1' ? 'Disabled and signed out.' : 'Enabled.');
       if (act === 'own') { const d = await showDlg({ title: a.dataset.v === '1' ? 'Make ' + u + ' an owner' : 'Remove ' + u + ' as owner', msg: a.dataset.v === '1' ? 'An owner sees and controls everything on the site, like you.' : 'They keep their own workspaces but lose the Owner page and access to other people’s workspaces.', buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Confirm', primary: true }] }); if (!d) return; return patch({ isOwner: a.dataset.v === '1' }, 'Done.'); }
-      if (act === '2fa') { const d = await showDlg({ title: 'Reset two-step verification for ' + u, msg: 'They are signed out everywhere and must set up their authenticator app again at the next sign-in. Do this only when you are sure who is asking.', buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Reset', primary: true }] }); if (!d) return; return patch({ reset2fa: true }, 'Reset. They set it up again at the next sign-in.'); }
+      if (act === '2fa') { const d = await showDlg({ title: 'Reset two-step verification for ' + u, msg: 'They are signed out everywhere, their authenticator app and passkeys are removed, and they must choose a second step again at the next sign-in. Do this only when you are sure who is asking.', buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Reset', primary: true }] }); if (!d) return; return patch({ reset2fa: true }, 'Reset. They set it up again at the next sign-in.'); }
       if (act === 'pw') { const pw = genPw(); const d = await showDlg({ title: 'Reset the password for ' + u, msg: 'A temporary password is created and they are signed out everywhere.', buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Reset', primary: true }] }); if (!d) return; if (await patch({ password: pw }, 'Password reset.')) await showDlg({ title: 'New temporary password', msg: `For <b>${esc(u)}</b>. They must choose their own at the next sign-in. It is shown only now.`, fields: [{ id: 'p', label: 'Temporary password', value: pw }], buttons: [{ id: 'ok', label: 'Done', primary: true }] }); return; }
       if (act === 'del') { const d = await showDlg({ title: 'Delete ' + u, msg: 'The account is removed for good. Workspaces they were superadmin of become yours. Their past activity stays in the log.', buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Delete', primary: true }] }); if (!d) return; const r = await W.api('DELETE', '/owner/accounts/' + encodeURIComponent(u)); toast(r.ok ? 'Deleted.' + (r.body.workspacesTakenOver ? ` ${r.body.workspacesTakenOver} workspace(s) are now yours.` : '') : (r.body.error || 'Could not delete.'), { warn: !r.ok, ms: 6000 }); return renderOwner(); }
     }
@@ -519,28 +526,40 @@
   async function openAccount() {
     openPanel('Account and security'); const r = await W.api('GET', '/me'); if (!r.ok) return setBody(errBox(r.body.error || 'Could not load.'));
     const u = r.body.user;
-    setBody(`<div class="wsc"><h4>You</h4><p><b>${esc(u.displayName)}</b><br><span class="muted">${esc(u.email)} ${u.emailVerified ? '' : '(not confirmed)'} · @${esc(u.username)}${u.isOwner ? ' · owner' : ''}</span></p>
-      ${W.twofa ? `<h4>Two-step verification</h4><p>${r.body.twofa ? 'On. Every sign-in asks for a code from your authenticator app.' : 'Not set up.'} <span class="muted">${r.body.recoveryLeft} recovery code${r.body.recoveryLeft === 1 ? '' : 's'} left.</span></p>
-      <div class="btnrow"><button class="btn" data-w="acodes">Make new recovery codes…</button></div><div id="mycodes"></div>` : ''}
-      <h4>Sign-in</h4><div class="btnrow"><button class="btn" data-w="apw">Change password…</button><button class="btn" data-w="aemail">Change email address…</button></div>
-      <p class="muted sm">Changing your password signs you out of every other device.</p></div>`);
+    setBody(`<div class="wsc"><h4>You</h4><p><b>${esc(u.displayName)}</b><br><span class="muted">${esc(u.email)} · @${esc(u.username)}${u.isOwner ? ' · owner' : ''}</span></p>
+      ${W.twofa ? `<h4>Second step</h4><p class="muted sm">Every new sign-in needs one of these after the password. ${r.body.recoveryLeft} recovery code${r.body.recoveryLeft === 1 ? '' : 's'} left.</p>
+      <p><b>Authenticator app</b> ${r.body.totp ? '<span class="tagok">on</span> <button class="btn sm" data-w="atotpdel">Remove…</button>' : '<span class="muted">not set up</span> <button class="btn sm" data-w="atotp">Set up…</button>'}</p>
+      <p><b>Passkeys</b> ${pkSupported() ? '' : '<span class="muted sm">(this browser cannot add one)</span>'}</p>
+      ${(r.body.passkeys || []).length ? `<table class="wt"><tbody>${r.body.passkeys.map(k => `<tr><td>${esc(k.name)}<div class="muted sm">added ${esc((k.createdAt || '').slice(0, 10))}${k.lastUsed ? ', last used ' + esc(k.lastUsed.slice(0, 10)) : ''}</div></td><td class="ra"><button class="btn sm" data-w="apkdel" data-k="${esc(k.id)}">Remove…</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted sm">None yet.</p>'}
+      <div class="btnrow">${pkSupported() ? '<button class="btn" data-w="apk">Add a passkey…</button>' : ''}<button class="btn" data-w="acodes">Make new recovery codes…</button></div><div id="mycodes"></div>` : ''}
+      <h4>Sign-in</h4><div class="btnrow"><button class="btn" data-w="apw">Change password…</button></div>
+      <p class="muted sm">This browser stays signed in for 30 days. Changing your password, or removing a second step, signs you out of every other device. Forgot your password? The site owner can reset it for you.</p></div>`);
   }
   async function newCodes() {
-    const d = await showDlg({ title: 'Make new recovery codes', msg: 'The old codes stop working. Enter your password and the current code from your authenticator app.', fields: [{ id: 'p', label: 'Password', type: 'password' }, { id: 'c', label: '6-digit code', type: 'text' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Make codes', primary: true }] }); if (!d) return;
+    const me = await W.api('GET', '/me'); const needCode = me.ok && me.body.totp;
+    const d = await showDlg({ title: 'Make new recovery codes', msg: needCode ? 'The old codes stop working. Enter your password and the current code from your authenticator app.' : 'The old codes stop working. Enter your password.', fields: [{ id: 'p', label: 'Password', type: 'password' }, ...(needCode ? [{ id: 'c', label: '6-digit code', type: 'text' }] : [])], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Make codes', primary: true }] }); if (!d) return;
     const r = await W.api('POST', '/2fa/recovery', { password: d.values.p, code: d.values.c }); if (!r.ok) { toast(r.body.error || 'Could not make codes.', { warn: true, ms: 6000 }); return; }
     myCodes = r.body.recovery; const h = $('#mycodes', panelEl); if (h) h.innerHTML = `<p class="wwarn">Save these now. They are shown only once.</p>${codesHTML(myCodes)}<div class="btnrow"><button class="btn sm" data-w="acopy">Copy</button><button class="btn sm" data-w="adl">Download as a text file</button></div>`;
   }
-  async function changeEmail() {
-    const x = await emailFlowInPanel(); if (x) { toast('Email address changed.'); openAccount(); }
+  async function addPasskey() {
+    const d = await showDlg({ title: 'Add a passkey', msg: 'Enter your password, then your browser asks you to confirm with your fingerprint, face, screen lock or security key.', fields: [{ id: 'p', label: 'Password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Continue', primary: true }] }); if (!d) return;
+    const r = await registerPasskey({ password: d.values.p }); if (!r.ok) { toast(r.error, { warn: true, ms: 7000 }); return; } toast('Passkey added.'); openAccount();
   }
-  async function emailFlowInPanel() {
-    const d = await showDlg({ title: 'Change your email address', msg: 'We send a code to the new address.', fields: [{ id: 'e', label: 'New email address', type: 'email' }, { id: 'p', label: 'Your password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Send the code', primary: true }] }); if (!d) return false;
-    const r = await W.api('POST', '/email', { email: d.values.e, password: d.values.p }); if (!r.ok) { toast(r.body.error || 'Could not send the code.', { warn: true, ms: 6000 }); return false; }
-    const c = await showDlg({ title: 'Enter the code', msg: r.body.manual ? (r.body.canUseSetupKey ? 'No mail service is connected. Enter the setup key to confirm.' : 'No mail service is connected: the owner can see the code under Outbox.') : 'Enter the 6-digit code we sent to ' + esc(d.values.e) + '.', fields: [{ id: 'c', label: r.body.canUseSetupKey && r.body.manual ? 'Setup key' : '6-digit code', type: r.body.canUseSetupKey && r.body.manual ? 'password' : 'text' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Confirm', primary: true }] }); if (!c) return false;
-    const v = await W.api('POST', '/email/verify', r.body.canUseSetupKey && r.body.manual ? { setupKey: c.values.c } : { code: c.values.c }); if (!v.ok) { toast(v.body.error || 'That did not work.', { warn: true, ms: 6000 }); return false; }
-    W.user = v.body.user; return true;
+  async function removePasskey(id) {
+    const d = await showDlg({ title: 'Remove this passkey', msg: 'You are signed out on your other devices. Enter your password.', fields: [{ id: 'p', label: 'Password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Remove', primary: true }] }); if (!d) return;
+    const r = await W.api('POST', '/passkey/remove', { id, password: d.values.p }); toast(r.ok ? 'Passkey removed.' : (r.body.error || 'Could not remove it.'), { warn: !r.ok, ms: 6000 }); openAccount();
   }
-
+  async function addTotp() {
+    const d = await showDlg({ title: 'Set up an authenticator app', msg: 'Enter your password to start.', fields: [{ id: 'p', label: 'Password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Continue', primary: true }] }); if (!d) return;
+    const b = await W.api('POST', '/totp/begin', { password: d.values.p }); if (!b.ok) { toast(b.body.error || 'Could not start.', { warn: true, ms: 6000 }); return; }
+    const qr = window.OrbQR ? (() => { try { return OrbQR.svg(b.body.uri, { label: 'Authenticator set-up code' }); } catch (_) { return ''; } })() : '';
+    const c = await showDlg({ title: 'Scan, then enter the code', msg: `${qr ? `<div class="qr">${qr}</div>` : ''}<div class="muted sm">Key for typing by hand</div><code class="skey">${esc(spaced(b.body.secret))}</code>`, fields: [{ id: 'c', label: '6-digit code from the app', type: 'text' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Turn on', primary: true }] }); if (!c) return;
+    const r = await W.api('POST', '/totp/confirm', { code: c.values.c }); toast(r.ok ? 'Authenticator app set up.' : (r.body.error || 'That code did not work.'), { warn: !r.ok, ms: 6000 }); openAccount();
+  }
+  async function removeTotp() {
+    const d = await showDlg({ title: 'Remove the authenticator app', msg: 'You are signed out on your other devices. Enter your password.', fields: [{ id: 'p', label: 'Password', type: 'password' }], buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'ok', label: 'Remove', primary: true }] }); if (!d) return;
+    const r = await W.api('POST', '/totp/remove', { password: d.values.p }); toast(r.ok ? 'Authenticator app removed.' : (r.body.error || 'Could not remove it.'), { warn: !r.ok, ms: 6000 }); openAccount();
+  }
   /* ---------------------------------------------------------------- account menu and banner */
   function mountChrome() {
     const set = $('#b-set'); if ($('#b-acct')) return;
@@ -641,7 +660,7 @@
     if (k === 'restore') return doRestore(a.dataset.rev);
     if (['atab', 'invite', 'irevoke', 'mdrop', 'mkSuper', 'handover', 'rsave', 'rdel', 'rnew', 'wsrename', 'wsdelete2'].includes(k)) return adminAct(k, a);
     if (['otab', 'osave', 'otest', 'oopen', 'ocopy', 'odrop', 'oclear', 'onew', 'ou'].includes(k)) return ownerAct(k, a);
-    if (k === 'acodes') return newCodes(); if (k === 'apw') return changePassword(); if (k === 'aemail') return changeEmail();
+    if (k === 'acodes') return newCodes(); if (k === 'apw') return changePassword(); if (k === 'apk') return addPasskey(); if (k === 'apkdel') return removePasskey(a.dataset.k); if (k === 'atotp') return addTotp(); if (k === 'atotpdel') return removeTotp();
     if (k === 'acopy') return copyText(myCodes.join('\n')).then(ok => toast(ok ? 'Copied.' : 'Select the codes and copy them by hand.'));
     if (k === 'adl') return download('orbweave-recovery-codes.txt', 'Orbweave recovery codes\nEach code works once. Keep them somewhere safe.\n\n' + myCodes.join('\n') + '\n');
   }

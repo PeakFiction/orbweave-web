@@ -100,15 +100,15 @@ try {
   await guest.evaluate(() => { addEntry({ name: 'Guest Sneaks', domain: 'data' }, { focus: false }); }); await sleep(1200);
   ok(await guest.evaluate(() => !entries.some(e => e.name === 'Guest Sneaks')), 'guest edit is reverted');
 
-  /* ---- open sign-up: a stranger creates an account and becomes superadmin of their own workspace ---- */
-  const put = await owner.evaluate(async () => (await fetch('/api/owner/settings', { method: 'PUT', headers: { 'x-orbweave': '1', 'content-type': 'application/json' }, body: JSON.stringify({ signup: 'open' }) })).status);
-  ok(put === 200, 'owner switched sign-up to open');
-  const sam = await L.page(); await sam.goto(L.base + '/'); await ready(sam, '#l-form'); await sam.click('[data-l="signup"]'); await ready(sam, '#l-e');
-  await typeInto(sam, '#l-d', 'Sam'); await typeInto(sam, '#l-e', 'sam@example.com'); await sam.click('#l-go');
-  await ready(sam, '#l-p2'); let code; for (let i = 0; i < 40 && !(code = L.mail.code('sam@example.com')); i++) await sleep(100);
-  ok(!!code, 'sign-up emailed a 6-digit code');
-  await typeInto(sam, '#l-c', code); await typeInto(sam, '#l-p', PW); await typeInto(sam, '#l-p2', PW); await sam.click('#l-go');
-  await L.firstSignIn(sam, 'sam@example.com', PW);
+  /* ---- the owner creates an account (no sign-up, no mailed code): temporary password, second step, own password ---- */
+  const TMP = 'temporary pass 12345';
+  const made = await owner.evaluate(async tmp => (await fetch('/api/owner/accounts', { method: 'POST', headers: { 'x-orbweave': '1', 'content-type': 'application/json' }, body: JSON.stringify({ email: 'sam@example.com', displayName: 'Sam', password: tmp }) })).status, TMP);
+  ok(made === 200, 'owner created an account for Sam');
+  ok(!L.mail.code('sam@example.com'), 'nothing was mailed to Sam: no code exists');
+  const sam = await L.page(); await sam.goto(L.base + '/'); await ready(sam, '#l-form');
+  ok(await sam.$eval('#l-form', () => !document.querySelector('[data-l="signup"]') && !document.querySelector('[data-l="forgot"]')), 'the sign-in page has no sign-up or forgot-password link');
+  await L.firstSignIn(sam, 'sam@example.com', TMP);
+  await ready(sam, '#l-n1'); await typeInto(sam, '#l-cur', TMP); await typeInto(sam, '#l-n1', PW); await typeInto(sam, '#l-n2', PW); await sam.click('#l-go');
   await ready(sam, '#start [data-s="new"]');
   ok(await sam.$eval('#start', e => /no workspaces yet/i.test(e.textContent)), 'new account starts with no workspaces');
   await sam.click('#start [data-s="new"]'); await ready(sam, '#modepick [data-mode="classic"]'); await sam.click('#modepick [data-mode="classic"]');

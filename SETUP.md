@@ -95,24 +95,24 @@ printf '' | pbcopy
 
 Variables only reach the app after a new deploy: **Deploys**, **Trigger deploy**, **Deploy project** (wording may differ slightly), and wait until it says Published. Variables written in `netlify.toml` would not reach the function; that is why they are set in the UI.
 
-`REQUIRE_2FA` is not set, so sign-in is by password only. Add it with the value `on` only if you want two-step verification and a mandatory confirmed email for everyone.
+`REQUIRE_2FA` is not set, which means everyone needs a second step (passkey or authenticator app) after the password. Nothing is sent by email or SMS, so no domain or mail service is needed. Set `REQUIRE_2FA` to `off` only to go back to password-only sign-in.
 
-Optional now or later, to send real email (otherwise messages go to the Outbox on the Owner page and you pass the codes and links on by hand): add `RESEND_API_KEY` (or `BREVO_API_KEY`), and `MAIL_FROM` if you have a verified sender. Without your own domain, Resend only delivers to the address of your own Resend account, so it is no use for inviting other people. See `README.md` for the table.
+Optional now or later, only so that invitations arrive by email (otherwise they go to the Outbox on the Owner page and you pass the links on by hand): add `RESEND_API_KEY` (or `BREVO_API_KEY`), and `MAIL_FROM` if you have a verified sender. Without your own domain, Resend only delivers to the address of your own Resend account, so it is no use for inviting other people. See `README.md` for the table.
 
-Do not change `SESSION_SECRET` later: it signs everyone out, and if two-step verification was ever on it also invalidates the saved authenticator secrets.
+Do not change `SESSION_SECRET` later: it signs everyone out and invalidates the saved authenticator-app secrets.
 
 Check: open your site's address (`https://<name>.netlify.app`). You see **Set up Orbweave** with a setup key field. If you see "Server problem" with a message about `SESSION_SECRET`, the variable or the redeploy is missing.
 
 ## 7. Create the owner
 
-On the Set up screen enter the setup key from step 6, a username (lower-case letters, digits, `.`, `-`, `_`), your name, **your email address** and a password of at least 12 characters. You are then signed in directly: no authenticator screen and no emailed code, because `REQUIRE_2FA` is not set. (With `REQUIRE_2FA=on` the next screen asks you to scan a QR code with an authenticator app and shows eight recovery codes to save.)
+On the Set up screen enter the setup key from step 6, a username (lower-case letters, digits, `.`, `-`, `_`), your name, **your email address** and a password of at least 12 characters. The next screen asks you to choose a second step: a **passkey** (your browser asks for fingerprint, face or screen lock) or an **authenticator app** (scan a QR code, type the 6-digit code). Then it shows eight recovery codes: save them somewhere safe, they are shown once.
 
 You are now signed in as **owner**. The owner account cannot be deleted.
 
 - **Create a workspace…**: choose Classic or Enterprise and name it. Whoever creates a workspace is its **superadmin**.
 - **Account** (round button, bottom-left) has the **Owner page** (accounts, every workspace, sign-up mode, Outbox, activity), the workspace's admin page (people, roles, activity, versions), and your own security settings.
 - **Sign-up mode** (Owner page, Overview): **invite only** is the default. **Open** lets anyone with the address create an account and workspaces, up to the limit you set per person; there is no CAPTCHA.
-- **Without a mail service**, sign-up codes, invitations and password resets are not emailed: they appear in **Owner page → Outbox** for you to copy and send by hand.
+- **Without a mail service**, invitations are not emailed: the link appears in **Owner page → Outbox** for you to copy and send by hand. Signing in never needs email.
 
 Optional hardening: delete the `SETUP_KEY` variable afterwards and redeploy. Setup is already refused once an owner exists. Keep a copy anyway if you want the owner recovery below.
 
@@ -152,14 +152,13 @@ Netlify builds the push by itself. Check: **Deploys** shows a new deploy that re
 Push the new files as described above. Nothing is deleted; on the first request after the deploy the server converts the old data once:
 
 - Your old owner account stays the owner. Each old admin, editor and viewer becomes a member of every existing workspace with the matching role; the owner is the superadmin of those workspaces.
-- **Everyone signs in with the same username and password as before.** Nothing else is asked, because `REQUIRE_2FA` is off. People can add an email address later; invitations by email reach an account once it has a confirmed address.
-- If you do set `REQUIRE_2FA=on`: everyone must set up two-step verification at next sign-in and then add and confirm an email address. With no mail service the owner confirms their own address with the setup key, and the codes for everyone else appear in **Owner page → Outbox**.
+- **Everyone signs in with the same username and password as before, then chooses a second step** (passkey or authenticator app) at their next sign-in. No email address is asked for. An account without an email address cannot receive email invitations; add workspace members who already have an account, or have the owner create accounts.
 - Set `SESSION_SECRET` and `SETUP_KEY` as before and do not change `SESSION_SECRET` afterwards.
 - This conversion was tested against fabricated old data in the test suite, not against your real site. If you have data you cannot lose, export CSV or ArchiMate XML of each workspace first (Settings → Workspace).
 
 ## If the owner is locked out
 
-You forgot the owner password, or (with `REQUIRE_2FA=on`) lost the phone and the recovery codes. The setup key proves you control the site and resets the owner's password and two-step verification. Run this in Terminal (it asks for each value without showing or storing the key and password; replace the address with your site's):
+You forgot the owner password, or lost every second step and the recovery codes. The setup key proves you control the site and resets the owner's password and removes the owner's passkeys and authenticator app. Run this in Terminal (it asks for each value without showing or storing the key and password; replace the address with your site's):
 
 ```
 (
@@ -172,7 +171,7 @@ You forgot the owner password, or (with `REQUIRE_2FA=on`) lost the phone and the
 )
 ```
 
-Check: it prints `200 {"ok":true}`. Then sign in with the new password (with `REQUIRE_2FA=on`, set up the authenticator again). A wrong key prints 403; five wrong tries from one address lock that address for a while. Not tried against a hosted site: the same route is covered by the automated tests.
+Check: it prints `200 {"ok":true}`. Then sign in with the new password and choose a second step again. A wrong key prints 403; five wrong tries from one address lock that address for a while. Not tried against a hosted site: the same route is covered by the automated tests.
 
 ## If something goes wrong
 
@@ -182,7 +181,8 @@ Check: it prints `200 {"ok":true}`. Then sign in with the new password (with `RE
 
 - **"Server problem" on the first screen**: `SESSION_SECRET` missing, shorter than 32 characters, or the redeploy did not happen.
 - **"Set the SETUP_KEY environment variable"**: same for `SETUP_KEY` (16 characters or more).
-- **A person is locked out**: wait 15 minutes. With `REQUIRE_2FA=on`, a person who lost their authenticator uses a recovery code at sign-in, or the owner resets their two-step verification (Owner page → Accounts). A forgotten password is reset from the sign-in screen by email code.
-- **Lost owner password (or, with `REQUIRE_2FA=on`, the authenticator and recovery codes)**: use the owner recovery above. It needs `SETUP_KEY` to still be set in Netlify.
-- **No email arrives**: either no mail service is set (read the messages in Owner page → Outbox), or the provider refused it. Owner page → Overview → Email shows which provider is in use and has a test button. Resend without your own verified domain only delivers to your own Resend account address.
-- **Everyone suddenly fails two-step sign-in**: `SESSION_SECRET` was changed. Put the old value back and redeploy.
+- **A person is locked out**: wait 15 minutes. A person who lost their device uses a recovery code at sign-in, or the owner resets their second step (Owner page → Accounts → Reset 2FA). A forgotten password is reset by the owner (Owner page → Accounts → Reset password): there is no reset by email.
+- **Lost owner password, or every second step and the recovery codes**: use the owner recovery above. It needs `SETUP_KEY` to still be set in Netlify.
+- **An invitation email does not arrive**: either no mail service is set (read the link in Owner page → Outbox), or the provider refused it. Owner page → Overview → Email shows which provider is in use and has a test button. Resend without your own verified domain only delivers to your own Resend account address.
+- **Everyone suddenly fails the authenticator-app code**: `SESSION_SECRET` was changed. Put the old value back and redeploy. Passkeys and recovery codes still work.
+- **A passkey is refused with "different address" or "different site"**: it was made on another address of the site. Use the address it was made on, or use the authenticator app or a recovery code.

@@ -19,9 +19,8 @@
     } catch (e) { return { status: 0, ok: false, body: { error: 'Cannot reach the server. Check the connection.' } }; }
     let j = {}; try { j = await r.json(); } catch (_) {}
     if (r.status >= 500 && j && j.error && (j.ref || j.detail)) j.error += ' (reference ' + (j.ref || '?') + (j.detail ? ': ' + j.detail : '') + ')';   // lets a problem be reported precisely
-    if (r.status === 401 && !/^\/(login|setup|session|signup|verify|join|reset|recover|2fa|shared|invite)/.test(path) && !WEB.guest) emit('authlost');
+    if (r.status === 401 && !/^\/(login|setup|session|signup|join|recover|2fa|passkey|shared|invite)/.test(path) && !WEB.guest) emit('authlost');
     if (r.status === 403 && j && j.mustChange) emit('mustchange');
-    if (r.status === 403 && j && j.needEmail) emit('needemail');
     return { status: r.status, ok: r.ok, body: j };
   }
   WEB.api = api;

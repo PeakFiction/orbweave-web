@@ -11,6 +11,7 @@ export async function nextCode(secret) {
 const secretOf = async page => (await page.$eval('#l-skey', e => e.textContent)).replace(/\s+/g, '');
 /* Finish the two-step set-up screen the way a person does: read the key, compute the code, tick the box for the recovery codes. */
 export async function enroll(page) {
+  await ready(page, '[data-c="app"]'); await page.click('[data-c="app"]');          // the chooser: authenticator app or passkey
   await ready(page, '#l-skey'); const secret = await secretOf(page);
   usedStep[secret] = step(Date.now()); await typeInto(page, '#l-c', codeAt(secret, Date.now())); await page.click('#l-go');
   await ready(page, '#l-ack'); await page.click('#l-ack'); await page.click('#l-go');

@@ -8,7 +8,7 @@ It ships **empty**: no maps, no accounts. The first person to open it creates th
 
 - Everything in the desktop app's Enterprise and Classic modes, including domains (Enterprise only) and one-click reverse of a connection's direction.
 - **Stakeholders, concerns, viewpoints and views** (web only), described below.
-- **Sign-up with an emailed code**, and your own password. Sign-in is **password only** by default. **Two-step verification** (authenticator app plus eight recovery codes) and a mandatory confirmed email address exist but are **off** unless you set `REQUIRE_2FA=on` (see below).
+- **Accounts by invitation link or created by the owner**, each with its own password. Sign-in is the password plus a **second step**: a **passkey** (WebAuthn: fingerprint, face, screen lock, security key) or an **authenticator app** (TOTP), with eight recovery codes. **No code is ever sent by email or SMS**, and no domain or mail service is needed. A browser that has signed in stays signed in for 30 days.
 - **Many workspaces per person.** Whoever creates a workspace is its **superadmin**.
 - **Sharing by email**: invite someone as editor, viewer or admin. A **view-only link** needs no account; every other role does.
 - **Roles per workspace**, enforced on the server:
@@ -58,20 +58,20 @@ netlify.toml            publish directory, security headers
 
 | Name | Required | What |
 |---|---|---|
-| `SESSION_SECRET` | yes | 32+ random characters. Changing it signs everyone out, and if `REQUIRE_2FA` was ever on it also breaks every saved authenticator secret. Leave it alone. |
-| `REQUIRE_2FA` | no | `on` makes two-step verification and a confirmed email address mandatory for everyone, at their next sign-in. Anything else, or unset: password only. |
-| `SETUP_KEY` | yes | 16+ characters. Creates the owner once, and recovers a locked-out owner (and, with `REQUIRE_2FA=on` and no mail service, confirms the owner's email). |
-| `RESEND_API_KEY` or `BREVO_API_KEY` | no | turns on real email. Without one, messages go to the **Outbox** on the Owner page and the owner passes the codes and links on by hand. |
+| `SESSION_SECRET` | yes | 32+ random characters. Changing it signs everyone out and breaks every saved authenticator-app secret (passkeys are not affected). Leave it alone. |
+| `REQUIRE_2FA` | no | Unset: a second step (passkey or authenticator app) is required of everyone. `off` goes back to password-only sign-in. |
+| `SETUP_KEY` | yes | 16+ characters. Creates the owner once, and recovers a locked-out owner (new password, second steps cleared). |
+| `RESEND_API_KEY` or `BREVO_API_KEY` | no | only makes invitations arrive by email. Without one, invitations go to the **Outbox** on the Owner page and the owner passes the links on by hand. Nothing about signing in needs email. |
 | `MAIL_PROVIDER` | no | `resend` or `brevo`; guessed from whichever key is present. |
 | `MAIL_FROM` | no | `Orbweave <address>`. Resend without your own domain sends only from `onboarding@resend.dev`, which reaches **only your own Resend account address**. Brevo needs a sender you verified in Brevo. |
 | `SITE_URL` | no | the public address, used in email links. Defaults to the address the request came to. |
 
-Sign-up mode is set on the Owner page: **invite only** (default), **open**, or **closed**.
+Whether invitation links can create accounts is set on the Owner page: **invite only** (default) or **closed**. The owner can also create accounts directly.
 
 ## Commands
 
 ```
-npm test              unit tests: viewpoint library, QR code, merge logic, change pictures, the whole API
+npm test              unit tests: viewpoint library, QR code, merge logic, change pictures, passkey verifier, the whole API
 npm run test:e2e      real-Chrome tests (needs: npm install --no-save puppeteer-core, and Chrome)
 npm run local         the app on http://localhost:8888 with throw-away in-memory data (setup key printed)
 npm run dev           the Netlify CLI's local server (needs the Netlify CLI and a linked site)
@@ -82,12 +82,13 @@ npm run dev           the Netlify CLI's local server (needs the Netlify CLI and 
 ## Limits and things to know
 
 - **Mail has only been tested against a mock.** Resend and Brevo were not called for real. Test with Owner page → Overview → Email → "Send a test message to".
-- **Open sign-up has no CAPTCHA.** Anyone can create accounts and workspaces up to the limit you set; each costs Netlify Blobs storage and function time. Keep "invite only" unless you want that.
+- **Passkeys are bound to the site address.** They work on the address they were made on (for example `yourname.netlify.app`); if you later move the site to another address, people sign in with the authenticator app or a recovery code and add the passkey again.
+- **Passkeys were tested with Chrome's virtual authenticator and a software authenticator, not with real devices.** Firefox and Safari on macOS were not tested.
 - **Pictures on entries are not supported.** They are ignored.
 - **A workspace is limited to about 4.5 MB** of data. Every save sends the whole workspace.
 - **No offline use.** **No built-in backup**: export CSV or ArchiMate XML from Settings → Workspace.
 - **Data lives in your Netlify account.** Do not put regulated or employer-confidential data in it without your organisation's approval of the hosting.
 - **The login page and code are public.** They cannot read any data without signing in.
 - **Deploy previews and branch deploys share the same data and secrets as production.** Turn them off (see `SETUP.md`).
-- A forgotten password is reset by email. A lost authenticator is replaced with a recovery code, or reset by the owner (Owner page → Accounts). If the owner loses both, the setup key resets the owner's password and two-step verification.
+- There is no "forgot password" by email. The owner resets someone's password or second steps on Owner page → Accounts. If the owner loses everything, the setup key resets the owner's password and second steps.
 - Tested in headless Chrome on Linux. Firefox, Safari and macOS were not tested. The storage code ran against the in-memory store and, with `ORB_BLOBS=1`, against the real `@netlify/blobs` client and its local test server; that server does not lock between a condition check and a write, so the "two saves at once" test only runs on the memory store. Netlify's hosted service enforces the condition itself (per its documentation, not verified here).

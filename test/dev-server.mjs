@@ -27,6 +27,6 @@ export function startDev({ port = 0, secret = 's'.repeat(40), setupKey = 'local-
   return new Promise(r => server.listen(port, '127.0.0.1', () => r({ server, port: server.address().port, setupKey, secret, close: () => new Promise(c => server.close(c)) })));
 }
 if (process.argv[1] && process.argv[1].endsWith('dev-server.mjs')) {
-  const s = await startDev({ port: +process.argv[2] || 8888, twofa: String(process.env.REQUIRE_2FA || '').toLowerCase() === 'on' });
+  const s = await startDev({ port: +process.argv[2] || 8888, twofa: !['off', '0', 'false', 'no'].includes(String(process.env.REQUIRE_2FA || '').toLowerCase()) });
   console.log(`http://localhost:${s.port}   setup key: ${s.setupKey}`);
 }

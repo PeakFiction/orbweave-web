@@ -1,7 +1,8 @@
 /* The Orbweave web API. One function: handle(Request, {ip}) -> Response.
    Everything that matters is enforced here, on the server. The browser only shows or hides buttons.
 
-   People      anyone can have an account (email, own password, authenticator-app 2FA on every sign-in).
+   People      accounts come from invitations or from the owner. Password, then a second step on every new sign-in: an authenticator app (TOTP) or a passkey (WebAuthn).
+               A browser that has signed in stays signed in for 30 days. No code is ever sent by email or SMS.
    Workspaces  each belongs to the person who made it (superadmin). Access is per workspace:
                  superadmin  everything, including deleting it, appointing admins and handing it over
                  admin       everything except deleting it and appointing/removing admins
@@ -9,18 +10,19 @@
    Owner       the site owner sees and can do everything, in every workspace and on every account.
    Viewers     can also come in through a private link sent to their email, with no account. */
 import { env } from './env.mjs';
-import { hashPassword, verifyPassword, dummyVerify, randomId, safeEqual, signToken, verifyToken, sha256hex, emailKey, normEmail, validEmail, randomDigits,
+import { hashPassword, verifyPassword, dummyVerify, randomId, safeEqual, signToken, verifyToken, sha256hex, emailKey, normEmail, validEmail,
   seal, open, newTotpSecret, checkTotp, totpUri, newRecoveryCode, normRecovery } from './crypto.mjs';
 import { validateModel, cleanIncoming, byteSize, MAX_MODEL_BYTES, diffModel, applyOps, summarize, describe, emptyModel, buildView, statsOf } from './changes.mjs';
 import { accessOf, defaultRoles, cleanPerms, cleanRoleName, MAX_ROLES, isAdminLevel, canApprove, canWriteDirect, canPropose, canDeleteWs, canAppoint, publicAccess, checkOps, roleChangeProblem, LINK_ACCESS, anyWrite } from './access.mjs';
 import { createMailer, templates } from './mail.mjs';
+import { b64u, newChallenge, verifyRegistration, verifyAssertion, WebAuthnError } from './webauthn.mjs';
 
 const SESSION_COOKIE = 'orb_session', PRE_COOKIE = 'orb_pre';
-const SESSION_SECONDS = 12 * 3600, PRE_SECONDS = 10 * 60;
+const SESSION_SECONDS = 30 * 24 * 3600, PRE_SECONDS = 10 * 60, CHALLENGE_MS = 5 * 60 * 1000, MAX_PASSKEYS = 10;
 const MIN_PW = 12;
 const SNAP_EVERY_MS = 10 * 60 * 1000, BURST_MS = 5 * 60 * 1000, KEEP_HISTORY = 30;
 const WIN_MS = 15 * 60 * 1000, USER_LIMIT = 5, IP_LIMIT = 40;
-const CODE_MS = 15 * 60 * 1000, INVITE_MS = 14 * 24 * 3600 * 1000, LINK_MS = 90 * 24 * 3600 * 1000;
+const INVITE_MS = 14 * 24 * 3600 * 1000, LINK_MS = 90 * 24 * 3600 * 1000;
 const DEFAULT_SETTINGS = { signup: 'invite', maxWorkspaces: 5 };
 const pad = n => String(n).padStart(8, '0');
 const clone = v => JSON.parse(JSON.stringify(v));
@@ -32,9 +34,9 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
   const S = () => secret ?? env('SESSION_SECRET');
   const SETUP = () => setupKey ?? env('SETUP_KEY');
   const mailer = mailerIn === undefined ? createMailer() : mailerIn;
-  /* Strict mode: two-step verification (authenticator app) and a confirmed email address are required of everyone.
-     Off by default: people sign in with a password. Turn on with the environment variable REQUIRE_2FA=on. */
-  const STRICT = () => twofa !== undefined ? !!twofa : String(env('REQUIRE_2FA') || '').toLowerCase() === 'on';
+  /* Two-step verification (authenticator app or passkey) is required of everyone, on by default.
+     Set the environment variable REQUIRE_2FA=off to go back to password-only sign-in. */
+  const STRICT = () => twofa !== undefined ? !!twofa : !['off', '0', 'false', 'no'].includes(String(env('REQUIRE_2FA') || '').trim().toLowerCase());
   const iso = t => new Date(t).toISOString();
 
   /* ---------- helpers ---------- */
@@ -51,7 +53,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
   };
   const normUser = u => { u = String(u || '').trim().toLowerCase(); return /^[a-z0-9][a-z0-9._-]{2,31}$/.test(u) ? u : ''; };
   const cleanName = (s, max = 80) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-  const pubUser = u => ({ username: u.username, displayName: u.displayName, email: u.email || '', emailVerified: !!u.emailVerified, isOwner: !!u.isOwner, mustChange: !!u.mustChange, needEmail: STRICT() && (!u.email || !u.emailVerified), createdAt: u.createdAt });
+  const pubUser = u => ({ username: u.username, displayName: u.displayName, email: u.email || '', isOwner: !!u.isOwner, mustChange: !!u.mustChange, createdAt: u.createdAt });
   const pwProblem = (pw, ...avoid) => {
     pw = String(pw ?? '');
     if (pw.length < MIN_PW) return `Use at least ${MIN_PW} characters.`;
@@ -65,6 +67,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
     return `${name}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
   };
   const parseCookies = req => Object.fromEntries((req.headers.get('cookie') || '').split(';').map(s => s.trim()).filter(Boolean).map(s => { const i = s.indexOf('='); return [s.slice(0, i), s.slice(i + 1)]; }));
+  const originsOf = req => { const o = [new URL(req.url).origin]; try { const s = env('SITE_URL'); if (s) o.push(new URL(s).origin); } catch (_) { /* ignore a bad SITE_URL */ } return o; };
   const siteUrl = req => (env('SITE_URL') || new URL(req.url).origin).replace(/\/$/, '');
 
   /* count an attempt and say how many minutes remain if the limit is passed (0 = fine) */
@@ -89,7 +92,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
   const clearFails = async keys => { for (const [key] of keys) await store.del(key); };
 
   /* ---------- settings ---------- */
-  const getSettings = async () => ({ ...DEFAULT_SETTINGS, ...((await store.get('meta/settings'))?.value || {}) });
+  const getSettings = async () => { const st = { ...DEFAULT_SETTINGS, ...((await store.get('meta/settings'))?.value || {}) }; if (st.signup !== 'closed') st.signup = 'invite'; return st; };
 
   /* ---------- audit ---------- */
   const monthOf = t => iso(t).slice(0, 7);
@@ -173,17 +176,17 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
   const needOwner = u => { need(u); if (!u.isOwner) fail(403, 'Only the owner can do that.'); };
   const sealKey = () => S();
 
-  /* one-time codes: email verification, password reset, new email address */
-  async function issueCode(username, purpose, email) {
-    const code = randomDigits(6);
-    await store.put('vc/' + username, { h: sha256hex(`${username}:${purpose}:${code}`), purpose, email: email || '', exp: now() + CODE_MS, tries: 0 });
-    return code;
-  }
-  async function checkCode(username, purpose, code) {
-    const r = await store.get('vc/' + username); if (!r) return null;
-    const v = r.value; if (v.purpose !== purpose || v.exp < now() || v.tries >= 5) return null;
-    if (!safeEqual(v.h, sha256hex(`${username}:${purpose}:${String(code ?? '').replace(/\s/g, '')}`))) { await store.put('vc/' + username, { ...v, tries: v.tries + 1 }); return null; }
-    await store.del('vc/' + username); return v;
+  /* second factor: an authenticator app (u.totp) and/or passkeys (u.pk) */
+  const hasTotp = u => !!(u.totp && u.totp.on && u.totp.sec);
+  const hasPasskey = u => Array.isArray(u.pk) && u.pk.length > 0;
+  const methodsOf = u => [...(hasTotp(u) ? ['totp'] : []), ...(hasPasskey(u) ? ['passkey'] : [])];
+  const pubPasskeys = u => (u.pk || []).map(k => ({ id: k.id, name: k.name, createdAt: k.createdAt, lastUsed: k.lastUsed || null }));
+  const rpOf = req => { const url = new URL(req.url); return { id: url.hostname, origin: url.origin, name: 'Orbweave' }; };
+  const newRecovery = () => { const recovery = Array.from({ length: 8 }, newRecoveryCode); return { recovery, hashes: recovery.map(c => sha256hex(normRecovery(c))) }; };
+  async function putChallenge(username, purpose) { const ch = newChallenge(); await store.put('wach/' + username, { ch, purpose, exp: now() + CHALLENGE_MS }); return ch; }
+  async function takeChallenge(username, purpose) {      // single use: the challenge is gone whether or not the answer is right
+    const r = await store.get('wach/' + username); if (!r) return null; await store.del('wach/' + username);
+    return r.value.purpose === purpose && r.value.exp > now() ? r.value.ch : null;
   }
   const maskEmail = e => { const [a, d] = String(e).split('@'); return (a.length > 2 ? a.slice(0, 2) : a.slice(0, 1)) + '…@' + d; };
 
@@ -363,7 +366,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
     /* ================= public ================= */
     if (seg === 'session' && method === 'GET') {
       const u = await authenticate(req), owner = await store.get('meta/owner'), st = await getSettings();
-      let pre = null; if (!u) { const p = await preAuth(req); if (p) pre = { stage: p.st, email: p.u.email ? maskEmail(p.u.email) : '' }; }
+      let pre = null; if (!u) { const p = await preAuth(req); if (p) pre = { stage: p.st, methods: methodsOf(p.u), email: p.u.email ? maskEmail(p.u.email) : '' }; }
       return json(200, { user: u ? pubUser(u) : null, pre, setupNeeded: !owner, minPassword: MIN_PW, signup: st.signup, mail: !!mailer, twofa: STRICT() });
     }
     if (seg === 'setup' && method === 'POST') {
@@ -384,56 +387,36 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
       if (!STRICT()) { await audit(u, 'login', { via: 'setup' }); return json(200, { ok: true, stage: 'done', user: pubUser(u) }, { 'set-cookie': issueSession(req, u) }); }
       return json(200, { ok: true, stage: 'enroll' }, { 'set-cookie': issuePre(req, u, 'enroll') });
     }
-    if (seg === 'recover' && method === 'POST') {          // the owner lost the authenticator app and the recovery codes: the setup key proves control of the site
+    if (seg === 'recover' && method === 'POST') {          // the owner lost every second factor, or the password: the setup key proves control of the site
       const b = await readJson(req, 10_000), key = SETUP(); const keys = [[`rl/recover/${ip}`, 5]];
       const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
       if (!key || key.length < 16 || !safeEqual(b.setupKey || '', key)) { await noteFail(keys); fail(403, 'That setup key is wrong.'); }
       const u = await getUser(normUser(b.username)); if (!u || !u.isOwner) { await noteFail(keys); fail(404, 'There is no owner with that username.'); }
       const p = pwProblem(b.password, u.username); if (p) fail(400, p);
-      const nu = { ...u, pw: await hashPassword(b.password), totp: undefined, rc: undefined, tv: (u.tv || 0) + 1, mustChange: false, disabled: false }; delete nu.totp; delete nu.rc;
+      const nu = { ...u, pw: await hashPassword(b.password), tv: (u.tv || 0) + 1, mustChange: false, disabled: false }; delete nu.totp; delete nu.rc; delete nu.pk;
       await putUser(nu); await audit(nu, 'owner-recover', {});
       return json(200, { ok: true });
     }
 
-    if (seg === 'signup' && method === 'POST') {
+    if (seg === 'signup' && method === 'POST') {            // only through an invitation link: the link, not a mailed code, is what lets someone in
       const b = await readJson(req, 10_000), st = await getSettings();
-      const wait = await hit(`rl/su/${ip}`, 8, 3600_000); if (wait) fail(429, `Too many sign-up attempts from here. Try again in ${wait} minutes.`);
+      const wait = await hit(`rl/su/${ip}`, 12, 3600_000); if (wait) fail(429, `Too many attempts from here. Try again in ${wait} minutes.`);
+      if (st.signup === 'closed') fail(403, 'New accounts are switched off on this site.');
       const email = normEmail(b.email); if (!validEmail(email)) fail(400, 'Enter a valid email address.');
       const name = cleanName(b.displayName, 60); if (!name) fail(400, 'Enter your name.');
-      let inv = null;
-      if (b.invite) inv = await invitePeek(b.invite);
-      if (b.invite && (!inv || inv.email !== email)) fail(400, 'This invitation is not valid for that email address, or it has expired.');
-      if (st.signup !== 'open' && !inv) fail(403, st.signup === 'closed' ? 'New accounts are switched off on this site.' : 'This site is invitation-only. Ask someone for an invitation.');
-      const existing = await userByEmail(email);
-      if (existing && existing.pw) {                 // never reveal that the address is taken
-        if (!(await hit(`rl/mail/${emailKey(email)}`, 4, 3600_000))) await deliver(email, 'already', {});
-        return json(200, { ok: true, next: 'verify', email });
+      if (!b.invite) fail(403, 'This site is invitation-only. Ask the person who shares a workspace with you for an invitation link, or ask the owner for an account.');
+      const inv = await invitePeek(b.invite); if (!inv || inv.email !== email) fail(400, 'This invitation is not valid for that email address, or it has expired.');
+      const existing = await userByEmail(email); if (existing && existing.pw) fail(409, 'This address already has an account. Sign in instead.');
+      if (!existing) {
+        const acct = await createAccount({ email, displayName: name, extra: { pending: true } });
+        if (!(await claimEmail(acct, email))) { await store.del(userKey(acct.username)); fail(409, 'This address already has an account. Sign in instead.'); }
       }
-      let acct = existing;
-      if (!acct) {
-        acct = await createAccount({ email, displayName: name, extra: { pending: true } });
-        if (!(await claimEmail(acct, email))) { await store.del(userKey(acct.username)); return json(200, { ok: true, next: 'verify', email }); }
-      }
-      if (inv) return json(200, { ok: true, next: 'password', email, invite: true });    // the invitation link proved the mailbox: choose a password now
-      if (await hit(`rl/mail/${emailKey(email)}`, 6, 3600_000)) fail(429, 'Too many codes were sent to that address. Try again in an hour.');
-      const code = await issueCode(acct.username, 'verify', email);
-      const sent = await deliver(email, 'verify', { code });
-      return json(200, { ok: true, next: 'verify', email, manual: !sent.sent });
+      return json(200, { ok: true, next: 'password', email, invite: true });
     }
-    if (seg === 'verify' && method === 'POST' && !parts[1]) {            // email code + the password the person chooses
-      const b = await readJson(req, 10_000); const email = normEmail(b.email);
-      const keys = [[`rl/vf/${emailKey(email)}`, 8], [`rl/ip/${ip}`, IP_LIMIT]];
-      const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
-      const acct = validEmail(email) ? await userByEmail(email) : null;
-      const bad = async () => { await noteFail(keys); fail(400, 'That code is wrong or has expired. Ask for a new one.'); };
-      if (!acct || acct.pw) await bad();
-      const p = pwProblem(b.password, acct.username, email.split('@')[0]); if (p) fail(400, p);
-      const v = await checkCode(acct.username, 'verify', b.code); if (!v || v.email !== email) await bad();
-      return json(200, await activate(acct, b.password, email));
-    }
-    if (seg === 'join' && method === 'POST') {              // invitation link: choose a password, no code needed
-      const b = await readJson(req, 10_000); const email = normEmail(b.email);
+    if (seg === 'join' && method === 'POST') {              // invitation link: choose a password
+      const b = await readJson(req, 10_000); const email = normEmail(b.email), st = await getSettings();
       const wait = await hit(`rl/join/${ip}`, 12, 3600_000); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      if (st.signup === 'closed') fail(403, 'New accounts are switched off on this site.');
       const inv = await invitePeek(b.invite); if (!inv || inv.email !== email) fail(400, 'This invitation is not valid for that email address, or it has expired.');
       const acct = await userByEmail(email); if (!acct || acct.pw) fail(409, 'This address already has an account. Sign in instead.');
       const p = pwProblem(b.password, acct.username, email.split('@')[0]); if (p) fail(400, p);
@@ -444,32 +427,6 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
       const n = await attachInvites(nu); await audit(nu, 'signup', { invitesAccepted: n });
       return { ok: true, next: 'login' };
     }
-    if (seg === 'verify' && parts[1] === 'resend' && method === 'POST') {
-      const b = await readJson(req, 5000); const email = normEmail(b.email);
-      const acct = validEmail(email) ? await userByEmail(email) : null;
-      if (acct && !acct.pw && !(await hit(`rl/mail/${emailKey(email)}`, 6, 3600_000))) { const code = await issueCode(acct.username, 'verify', email); const sent = await deliver(email, 'verify', { code }); return json(200, { ok: true, manual: !sent.sent }); }
-      return json(200, { ok: true });
-    }
-    if (seg === 'reset' && method === 'POST' && !parts[1]) {
-      const b = await readJson(req, 5000); const email = normEmail(b.email);
-      const wait = await hit(`rl/rs/${ip}`, 10, 3600_000); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
-      const acct = validEmail(email) ? await userByEmail(email) : null; let manual = false;
-      if (acct && acct.pw && !acct.disabled && !(await hit(`rl/mail/${emailKey(email)}`, 6, 3600_000))) { const code = await issueCode(acct.username, 'reset', email); manual = !(await deliver(email, 'reset', { code })).sent; }
-      return json(200, { ok: true, manual: manual && !!acct });
-    }
-    if (seg === 'reset' && parts[1] === 'confirm' && method === 'POST') {
-      const b = await readJson(req, 10_000); const email = normEmail(b.email);
-      const keys = [[`rl/vf/${emailKey(email)}`, 8], [`rl/ip/${ip}`, IP_LIMIT]];
-      const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
-      const acct = validEmail(email) ? await userByEmail(email) : null;
-      const bad = async () => { await noteFail(keys); fail(400, 'That code is wrong or has expired. Ask for a new one.'); };
-      if (!acct || !acct.pw) await bad();
-      const p = pwProblem(b.password, acct.username, email.split('@')[0]); if (p) fail(400, p);
-      if (!(await checkCode(acct.username, 'reset', b.code))) await bad();
-      const nu = { ...acct, pw: await hashPassword(b.password), tv: (acct.tv || 0) + 1, mustChange: false }; await putUser(nu);
-      await audit(nu, 'password-reset', {}); return json(200, { ok: true });
-    }
-
     if (seg === 'login' && method === 'POST' && !parts[1]) {
       const b = await readJson(req, 10_000); const idf = String(b.id ?? b.username ?? '').trim().toLowerCase();
       const keys = [[`rl/u/${sha256hex(idf).slice(0, 16)}`, USER_LIMIT], [`rl/ip/${ip}`, IP_LIMIT]];
@@ -479,29 +436,32 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
       if (!ok) { await noteFail(keys); await audit(null, 'login-failed', { by: idf.slice(0, 60) || '?' }); fail(401, 'Wrong email or password.'); }
       await clearFails([keys[0]]);
       if (!STRICT()) { const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, 'login', { via: 'password' }); return json(200, { ok: true, stage: 'done', user: pubUser(fresh) }, { 'set-cookie': [issueSession(req, fresh), clearCookie(req, PRE_COOKIE)] }); }
-      const stage = u.totp && u.totp.on ? 'totp' : 'enroll';
-      return json(200, { ok: true, stage, email: u.email ? maskEmail(u.email) : '' }, { 'set-cookie': issuePre(req, u, stage) });
+      const methods = methodsOf(u), stage = methods.length ? 'second' : 'enroll';
+      return json(200, { ok: true, stage, methods, email: u.email ? maskEmail(u.email) : '' }, { 'set-cookie': issuePre(req, u, stage) });
     }
-    if (!STRICT() && (seg === '2fa' || (seg === 'login' && parts[1] === '2fa'))) fail(404, 'Two-step verification is switched off on this site.');
+    if (!STRICT() && ['2fa', 'passkey', 'totp'].includes(seg) || (!STRICT() && seg === 'login' && parts[1] === '2fa')) fail(404, 'Two-step verification is switched off on this site.');
+
+    /* second step with the authenticator app or a recovery code */
     if (seg === 'login' && parts[1] === '2fa' && method === 'POST') {
       const b = await readJson(req, 5000); const pre = await preAuth(req);
-      if (!pre || pre.st !== 'totp') fail(401, 'Sign in again.', { restart: true });
+      if (!pre || pre.st !== 'second') fail(401, 'Sign in again.', { restart: true });
       const u = pre.u, keys = [[`rl/2fa/${u.username}`, 6], [`rl/ip/${ip}`, IP_LIMIT]];
       const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minute${wait === 1 ? '' : 's'}.`);
       let used = '';
       if (b.recovery) {
         const h = sha256hex(normRecovery(b.recovery)); const rc = u.rc || [];
         if (normRecovery(b.recovery).length === 10 && rc.includes(h)) { const nu = { ...u, rc: rc.filter(x => x !== h) }; if ((await saveUser(nu, u._etag)).ok) used = 'recovery'; }
-      } else {
+      } else if (hasTotp(u)) {
         const secretB32 = open(u.totp.sec, sealKey()); const step = secretB32 ? checkTotp(secretB32, b.code, now(), u.totp.last ?? -1) : null;
         if (step !== null) { const nu = { ...u, totp: { ...u.totp, last: step } }; await saveUser(nu, u._etag); used = 'totp'; }
-      }
+      } else fail(400, 'This account uses a passkey. Use it, or enter a recovery code.');
       if (!used) { await noteFail(keys); await audit(null, '2fa-failed', { by: u.username }); fail(401, b.recovery ? 'That recovery code is not valid.' : 'That code is wrong. Codes change every 30 seconds.'); }
       await clearFails([keys[0]]);
       const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, 'login', { via: used });
       const left = (fresh.rc || []).length;
       return json(200, { ok: true, user: pubUser(fresh), recoveryLeft: used === 'recovery' ? left : undefined }, { 'set-cookie': [issueSession(req, fresh), clearCookie(req, PRE_COOKIE)] });
     }
+    /* first-time set-up of the authenticator app (before the person has any second factor) */
     if (seg === '2fa' && parts[1] === 'begin' && method === 'POST') {
       const pre = await preAuth(req); if (!pre || pre.st !== 'enroll') fail(401, 'Sign in again.', { restart: true });
       const u = pre.u, sec = newTotpSecret();
@@ -513,10 +473,58 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
       const u = pre.u, keys = [[`rl/2fa/${u.username}`, 8]]; const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
       const sec = u.totp && u.totp.pend ? open(u.totp.pend, sealKey()) : null; if (!sec) fail(400, 'Start again: scan the code first.', { restart2fa: true });
       const step = checkTotp(sec, b.code, now(), -1); if (step === null) { await noteFail(keys); fail(400, 'That code is wrong. Check that your phone shows this account, and try the newest code.'); }
-      const recovery = Array.from({ length: 8 }, newRecoveryCode);
-      const nu = { ...u, totp: { sec: seal(sec, sealKey()), on: true, last: step }, rc: recovery.map(c => sha256hex(normRecovery(c))) }; await putUser(nu);
-      const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, '2fa-enrolled', {}); await audit(fresh, 'login', { via: 'enroll' });
+      const { recovery, hashes } = newRecovery();
+      const nu = { ...u, totp: { sec: seal(sec, sealKey()), on: true, last: step }, rc: hashes }; await putUser(nu);
+      const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, '2fa-enrolled', { method: 'totp' }); await audit(fresh, 'login', { via: 'enroll' });
       return json(200, { ok: true, user: pubUser(fresh), recovery }, { 'set-cookie': [issueSession(req, fresh), clearCookie(req, PRE_COOKIE)] });
+    }
+
+    /* passkeys (WebAuthn): sign in with one, or add one while enrolling or from the account panel */
+    if (seg === 'passkey' && parts[1] === 'login' && method === 'POST') {
+      const pre = await preAuth(req); if (!pre || pre.st !== 'second') fail(401, 'Sign in again.', { restart: true });
+      const u = pre.u, rp = rpOf(req); if (!hasPasskey(u)) fail(400, 'This account has no passkey.');
+      const keys = [[`rl/2fa/${u.username}`, 6], [`rl/ip/${ip}`, IP_LIMIT]]; const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minute${wait === 1 ? '' : 's'}.`);
+      if (parts[2] === 'begin') {
+        const ch = await putChallenge(u.username, 'login');
+        return json(200, { ok: true, options: { challenge: ch, rpId: rp.id, timeout: 60000, userVerification: 'preferred', allowCredentials: u.pk.map(k => ({ type: 'public-key', id: k.id, transports: k.transports && k.transports.length ? k.transports : undefined })) } });
+      }
+      if (parts[2] === 'finish') {
+        const b = await readJson(req, 20_000); const ch = await takeChallenge(u.username, 'login'); if (!ch) fail(400, 'That request expired. Press the passkey button again.');
+        const cred = b.credential || {}; const k = u.pk.find(x => x.id === cred.id);
+        const refuse = async m => { await noteFail(keys); await audit(null, '2fa-failed', { by: u.username, via: 'passkey' }); fail(401, m); };
+        if (!k) await refuse('That passkey is not registered for this account.');
+        let res; try { res = verifyAssertion({ credential: cred, challenge: ch, origins: originsOf(req), rpId: rp.id, stored: k }); } catch (e) { if (e instanceof WebAuthnError) await refuse(e.message); throw e; }
+        await clearFails([keys[0]]);
+        const nu = { ...u, pk: u.pk.map(x => x.id === k.id ? { ...x, signCount: res.signCount, lastUsed: iso(now()) } : x) }; await saveUser(nu, u._etag);
+        const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, 'login', { via: 'passkey' });
+        return json(200, { ok: true, user: pubUser(fresh) }, { 'set-cookie': [issueSession(req, fresh), clearCookie(req, PRE_COOKIE)] });
+      }
+    }
+    if (seg === 'passkey' && parts[1] === 'register' && method === 'POST') {
+      const b = await readJson(req, 20_000); const rp = rpOf(req); let u, enrolling = false;
+      const pre = await preAuth(req);
+      if (pre && pre.st === 'enroll') { u = pre.u; enrolling = true; }
+      else { u = await authenticate(req); need(u); if (parts[2] === 'begin' && !(await verifyPassword(b.password, u.pw))) fail(403, 'The password is wrong.'); }
+      if (parts[2] === 'begin') {
+        if ((u.pk || []).length >= MAX_PASSKEYS) fail(409, `You can keep up to ${MAX_PASSKEYS} passkeys. Remove one first.`);
+        const ch = await putChallenge(u.username, 'register');
+        return json(200, { ok: true, options: { challenge: ch, rp: { id: rp.id, name: rp.name }, user: { id: b64u(Buffer.from(sha256hex('orbweave:' + u.username), 'hex')), name: u.email || u.username, displayName: u.displayName || u.username },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }, { type: 'public-key', alg: -8 }], timeout: 60000, attestation: 'none',
+          authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' }, excludeCredentials: (u.pk || []).map(k => ({ type: 'public-key', id: k.id })) } });
+      }
+      if (parts[2] === 'finish') {
+        const keys = [[`rl/2fa/${u.username}`, 8]]; const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+        const ch = await takeChallenge(u.username, 'register'); if (!ch) fail(400, 'That request expired. Start again.');
+        let r; try { r = verifyRegistration({ credential: b.credential, challenge: ch, origins: originsOf(req), rpId: rp.id }); } catch (e) { if (e instanceof WebAuthnError) { await noteFail(keys); fail(400, e.message); } throw e; }
+        if ((u.pk || []).some(k => k.id === r.id)) fail(409, 'That passkey is already registered.');
+        const entry = { id: r.id, jwk: r.jwk, alg: r.alg, signCount: r.signCount, name: cleanName(b.name, 40) || 'Passkey', createdAt: iso(now()), transports: r.transports };
+        const nu = { ...u, pk: [...(u.pk || []), entry] }; let recovery;
+        if (enrolling) { const rc = newRecovery(); recovery = rc.recovery; nu.rc = rc.hashes; }
+        await putUser(nu); await audit(nu, enrolling ? '2fa-enrolled' : 'passkey-added', { method: 'passkey' });
+        if (!enrolling) return json(200, { ok: true, passkeys: pubPasskeys(nu) });
+        const fresh = await getUser(u.username); await attachInvites(fresh); await audit(fresh, 'login', { via: 'enroll' });
+        return json(200, { ok: true, user: pubUser(fresh), recovery }, { 'set-cookie': [issueSession(req, fresh), clearCookie(req, PRE_COOKIE)] });
+      }
     }
     if (seg === 'logout' && method === 'POST') return json(200, { ok: true }, { 'set-cookie': [clearCookie(req, SESSION_COOKIE), clearCookie(req, PRE_COOKIE)] });
 
@@ -537,7 +545,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
     /* ================= everything below needs a signed-in user ================= */
     const me = await authenticate(req); need(me); ctx.me = me;
 
-    if (seg === 'me' && method === 'GET') return json(200, { user: pubUser(me), twofa: !!(me.totp && me.totp.on), recoveryLeft: (me.rc || []).length });
+    if (seg === 'me' && method === 'GET') return json(200, { user: pubUser(me), twofa: methodsOf(me).length > 0, totp: hasTotp(me), passkeys: pubPasskeys(me), recoveryLeft: (me.rc || []).length });
     if (seg === 'password' && method === 'POST') {
       const b = await readJson(req, 10_000);
       if (!(await verifyPassword(b.current, me.pw))) fail(403, 'The current password is wrong.');
@@ -550,36 +558,41 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
     if (seg === '2fa' && parts[1] === 'recovery' && method === 'POST') {
       const b = await readJson(req, 5000);
       if (!(await verifyPassword(b.password, me.pw))) fail(403, 'The password is wrong.');
-      const sec = me.totp && me.totp.sec ? open(me.totp.sec, sealKey()) : null; const step = sec ? checkTotp(sec, b.code, now(), me.totp.last ?? -1) : null;
-      if (step === null) fail(403, 'That authenticator code is wrong.');
-      const recovery = Array.from({ length: 8 }, newRecoveryCode);
-      await putUser({ ...me, totp: { ...me.totp, last: step }, rc: recovery.map(c => sha256hex(normRecovery(c))) }); await audit(me, '2fa-recovery-regenerated', {});
+      if (!methodsOf(me).length) fail(400, 'Set up an authenticator app or a passkey first.');
+      let nu = me;
+      if (hasTotp(me)) { const sec = open(me.totp.sec, sealKey()); const step = sec ? checkTotp(sec, b.code, now(), me.totp.last ?? -1) : null; if (step === null) fail(403, 'That authenticator code is wrong.'); nu = { ...me, totp: { ...me.totp, last: step } }; }
+      const { recovery, hashes } = newRecovery(); await putUser({ ...nu, rc: hashes }); await audit(me, '2fa-recovery-regenerated', {});
       return json(200, { ok: true, recovery });
     }
-    /* email address: legacy accounts and anyone changing it */
-    if (seg === 'email' && method === 'POST' && !parts[1]) {
-      const b = await readJson(req, 5000); const email = normEmail(b.email); if (!validEmail(email)) fail(400, 'Enter a valid email address.');
-      if (!(await verifyPassword(b.password, me.pw))) fail(403, 'The password is wrong.');
-      const other = await userByEmail(email); if (other && other.username !== me.username) fail(409, 'That address belongs to another account.');
-      const wait = await hit(`rl/mail/${emailKey(email)}`, 6, 3600_000); if (wait) fail(429, 'Too many codes were sent to that address. Try again in an hour.');
-      const code = await issueCode(me.username, 'email', email); const sent = await deliver(email, 'email', { code });
-      return json(200, { ok: true, manual: !sent.sent, canUseSetupKey: !sent.sent && !!me.isOwner });
+    if (seg === 'passkey' && parts[1] === 'remove' && method === 'POST') {
+      const b = await readJson(req, 5000); if (!(await verifyPassword(b.password, me.pw))) fail(403, 'The password is wrong.');
+      if (!(me.pk || []).some(k => k.id === b.id)) fail(404, 'No such passkey.');
+      if (STRICT() && !hasTotp(me) && me.pk.length === 1) fail(409, 'This is your only second step. Add an authenticator app or another passkey first.');
+      const nu = { ...me, pk: me.pk.filter(k => k.id !== b.id), tv: (me.tv || 0) + 1 }; if (!nu.pk.length) delete nu.pk;
+      await putUser(nu); await audit(me, 'passkey-removed', {}); return json(200, { ok: true, passkeys: pubPasskeys(nu) }, { 'set-cookie': issueSession(req, nu) });
     }
-    if (seg === 'email' && parts[1] === 'verify' && method === 'POST') {
-      const b = await readJson(req, 5000); const keys = [[`rl/vf/${me.username}`, 8]]; const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
-      const pend = (await store.get('vc/' + me.username))?.value; let email = pend && pend.purpose === 'email' && pend.exp > now() ? pend.email : '';
-      let okay = false;
-      if (b.setupKey) { const key = SETUP(); if (me.isOwner && !mailer && email && key && key.length >= 16 && safeEqual(b.setupKey, key)) okay = true; else if (!(me.isOwner && email)) fail(403, 'Setup-key confirmation is only for the owner while no mail service is configured.'); }
-      else if (email) okay = !!(await checkCode(me.username, 'email', b.code));
-      if (!okay) { await noteFail(keys); fail(400, 'That code is wrong or has expired. Ask for a new one.'); }
-      if (!(await claimEmail(me, email))) fail(409, 'That address belongs to another account.');
-      const old = me.email; const nu = { ...me, email, emailVerified: true }; await putUser(nu);
-      if (old && old !== email) await store.del('emailidx/' + emailKey(old));
-      await store.del('vc/' + me.username); await attachInvites(nu); await audit(me, 'email-set', {});
-      return json(200, { ok: true, user: pubUser(nu) });
+    /* add or remove the authenticator app from the account panel */
+    if (seg === 'totp' && parts[1] === 'begin' && method === 'POST') {
+      const b = await readJson(req, 5000); if (!(await verifyPassword(b.password, me.pw))) fail(403, 'The password is wrong.');
+      if (hasTotp(me)) fail(409, 'An authenticator app is already set up.');
+      const sec = newTotpSecret(); await putUser({ ...me, totp: { pend: seal(sec, sealKey()) } });
+      return json(200, { ok: true, secret: sec, uri: totpUri(sec, me.email || me.username) });
+    }
+    if (seg === 'totp' && parts[1] === 'confirm' && method === 'POST') {
+      const b = await readJson(req, 5000); const keys = [[`rl/2fa/${me.username}`, 8]]; const wait = await limited(keys); if (wait) fail(429, `Too many attempts. Try again in ${wait} minutes.`);
+      const sec = me.totp && me.totp.pend ? open(me.totp.pend, sealKey()) : null; if (!sec) fail(400, 'Start again: scan the code first.');
+      const step = checkTotp(sec, b.code, now(), -1); if (step === null) { await noteFail(keys); fail(400, 'That code is wrong. Try the newest code.'); }
+      const nu = { ...me, totp: { sec: seal(sec, sealKey()), on: true, last: step } }; await putUser(nu); await audit(me, 'totp-added', {});
+      return json(200, { ok: true, totp: true });
+    }
+    if (seg === 'totp' && parts[1] === 'remove' && method === 'POST') {
+      const b = await readJson(req, 5000); if (!(await verifyPassword(b.password, me.pw))) fail(403, 'The password is wrong.');
+      if (!hasTotp(me)) fail(404, 'No authenticator app is set up.');
+      if (STRICT() && !hasPasskey(me)) fail(409, 'This is your only second step. Add a passkey first.');
+      const nu = { ...me, tv: (me.tv || 0) + 1 }; delete nu.totp; await putUser(nu); await audit(me, 'totp-removed', {});
+      return json(200, { ok: true, totp: false }, { 'set-cookie': issueSession(req, nu) });
     }
     if (me.mustChange) fail(403, 'Choose a new password first.', { mustChange: true });
-    if (STRICT() && (!me.email || !me.emailVerified)) fail(403, 'Add and confirm your email address first.', { needEmail: true });
 
     /* ================= owner ================= */
     if (seg === 'owner') return ownerRoutes(req, me, parts, method);
@@ -919,16 +932,16 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
     }
     if (sub === 'settings' && method === 'PUT') {
       const b = await readJson(req, 2000); const cur = await getSettings();
-      const next = { signup: ['open', 'invite', 'closed'].includes(b.signup) ? b.signup : cur.signup, maxWorkspaces: Number.isInteger(b.maxWorkspaces) && b.maxWorkspaces >= 1 && b.maxWorkspaces <= 100 ? b.maxWorkspaces : cur.maxWorkspaces };
+      const next = { signup: ['invite', 'closed'].includes(b.signup) ? b.signup : cur.signup, maxWorkspaces: Number.isInteger(b.maxWorkspaces) && b.maxWorkspaces >= 1 && b.maxWorkspaces <= 100 ? b.maxWorkspaces : cur.maxWorkspaces };
       await store.put('meta/settings', next); await audit(me, 'settings', { detail: `sign-up ${next.signup}, ${next.maxWorkspaces} workspaces each` }); return json(200, { ok: true, settings: next });
     }
     if (sub === 'accounts') {
       if (!parts[2] && method === 'GET') {
         const users = await allUsers(); const out = [];
         for (const u of users) {
-          if (!u.pw && now() - new Date(u.createdAt).getTime() > 7 * 24 * 3600_000) { await store.del(userKey(u.username)); if (u.email) await store.del('emailidx/' + emailKey(u.email)); await store.del('vc/' + u.username); continue; }
+          if (!u.pw && now() - new Date(u.createdAt).getTime() > 7 * 24 * 3600_000) { await store.del(userKey(u.username)); if (u.email) await store.del('emailidx/' + emailKey(u.email)); continue; }
           const mem = (await store.list(`mem/${u.username}/`)).length;
-          out.push({ ...pubUser(u), pending: !u.pw, disabled: !!u.disabled, twofa: !!(u.totp && u.totp.on), workspaces: mem, legacyRole: u.legacyRole || '' });
+          out.push({ ...pubUser(u), pending: !u.pw, disabled: !!u.disabled, twofa: methodsOf(u).length > 0, methods: methodsOf(u), workspaces: mem, legacyRole: u.legacyRole || '' });
         }
         return json(200, { accounts: out.sort((a, b) => (b.isOwner - a.isOwner) || a.username.localeCompare(b.username)) });
       }
@@ -948,8 +961,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
         if (b.isOwner !== undefined && !!b.isOwner !== !!t.isOwner) { if (self) fail(403, 'You cannot change your own owner status.'); if (!b.isOwner && await ownersLeft(t.username) < 1) fail(409, 'There must always be one active owner.'); nu.isOwner = !!b.isOwner; did.push(b.isOwner ? 'made owner' : 'owner removed'); }
         if (b.displayName !== undefined) { nu.displayName = cleanName(b.displayName, 60) || nu.username; did.push('name'); }
         if (b.password !== undefined) { const p = pwProblem(b.password, nu.username); if (p) fail(400, p); nu.pw = await hashPassword(b.password); nu.mustChange = true; nu.tv = (nu.tv || 0) + 1; did.push('password reset'); }
-        if (b.reset2fa) { delete nu.totp; delete nu.rc; nu.tv = (nu.tv || 0) + 1; did.push('2FA reset'); }
-        if (b.verifyEmail && nu.email && !nu.emailVerified) { nu.emailVerified = true; did.push('email marked verified'); }
+        if (b.reset2fa) { delete nu.totp; delete nu.rc; delete nu.pk; nu.tv = (nu.tv || 0) + 1; did.push('2FA reset'); }
         await putUser(nu); await audit(me, 'user-update', { target: name, changes: did }); return json(200, { ok: true, user: pubUser(nu) });
       }
       if (method === 'DELETE') {
@@ -962,7 +974,7 @@ export function createApp({ store, now = () => Date.now(), secret, setupKey, mai
           else if (acl) await mutateAcl(wid, a => { delete a.members[t.username]; });
           await store.del(k); await store.del(openKey(wid, t.username)); await store.del(`chgmeta/${wid}/${t.username}`); await store.del(ebKey(wid, t.username));
         }
-        await store.del(userKey(t.username)); if (t.email) await store.del('emailidx/' + emailKey(t.email)); await store.del('vc/' + t.username);
+        await store.del(userKey(t.username)); if (t.email) await store.del('emailidx/' + emailKey(t.email));
         await audit(me, 'user-delete', { target: name, workspacesTakenOver: moved }); return json(200, { ok: true, workspacesTakenOver: moved });
       }
       fail(405, 'Not allowed.');
